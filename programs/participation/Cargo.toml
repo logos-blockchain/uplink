@@ -16,3 +16,4 @@ lee = { workspace = true, features = ["test-utils", "prove"] }
 borsh.workspace = true
 ed25519-dalek.workspace = true
 participation_methods.workspace = true
+risc0-zkvm.workspace = true
