@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use borsh::{BorshDeserialize, BorshSerialize};
 
 pub mod actors;
+pub mod merkle;
 pub mod oracle;
 pub mod voucher;
 
