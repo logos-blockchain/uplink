@@ -6136,6 +6136,18 @@ dependencies = [
 [[package]]
 name = "participation_wallet"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "borsh",
+ "common",
+ "lee",
+ "lee_core",
+ "participation_core",
+ "participation_methods",
+ "rand 0.8.8",
+ "tokio",
+ "wallet",
+]
 
 [[package]]
 name = "password-hash"
