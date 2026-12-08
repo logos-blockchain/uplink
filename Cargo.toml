@@ -17,6 +17,8 @@ license = "MIT"
 lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 build_utils = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+test_programs = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+test_guest_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 
 participation_core = { path = "programs/participation/core" }
 participation_program = { path = "programs/participation" }
