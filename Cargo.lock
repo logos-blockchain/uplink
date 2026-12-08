@@ -2379,8 +2379,6 @@ dependencies = [
  "lee_core",
  "participation_core",
  "participation_methods",
- "test_guest_core",
- "test_programs",
 ]
 
 [[package]]
@@ -3720,25 +3718,6 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "test_guest_core"
-version = "0.1.0"
-source = "git+https://github.com/logos-blockchain/logos-execution-zone.git?tag=v0.4.1#347821138182b9daf09b5a8472ef003d959f51b2"
-dependencies = [
- "borsh",
- "lee_core",
- "risc0-zkvm",
-]
-
-[[package]]
-name = "test_programs"
-version = "0.1.0"
-source = "git+https://github.com/logos-blockchain/logos-execution-zone.git?tag=v0.4.1#347821138182b9daf09b5a8472ef003d959f51b2"
-dependencies = [
- "lee",
- "risc0-build",
 ]
 
 [[package]]

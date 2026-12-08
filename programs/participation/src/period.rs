@@ -1,9 +1,9 @@
 //! The period actor: a public PDA per period, holding its published root.
 
-use lee_core::program::{ReceiveInput, Response};
+use lee_core::program::{ReceiveInput, Response, SyncMessage};
 use participation_core::{
-    MerkleIndex, MerkleNode, Period, PeriodState, Signature,
-    actors::period_actor,
+    MerkleIndex, MerkleNode, Message, Nullifier, Period, PeriodState, Signature,
+    actors::{nullifier_actor, nullifier_seed, period_actor},
     decode, encode,
     oracle::{Publication, verify_publication},
 };
@@ -56,9 +56,43 @@ pub fn publish(
     }))
 }
 
+/// Accepts a claim from the program's participant: checks the root is current, then spends each
+/// nullifier, reaching its new PDA with its seed.
+pub fn claim(
+    input: &ReceiveInput,
+    period: Period,
+    root: MerkleNode,
+    leaf_count: MerkleIndex,
+    nullifiers: Vec<Nullifier>,
+) -> Response {
+    assert_receiver(input, period);
+    assert!(
+        input.from_own_program(),
+        "claims come from the program's participant actor"
+    );
+    let state: PeriodState =
+        decode(&input.pre_state).unwrap_or_else(|| panic!("period {period} is not published"));
+    assert_eq!(
+        (root, leaf_count),
+        (state.root, state.leaf_count),
+        "the claim names a superseded root"
+    );
+
+    let program = input.receiver.program_account_id;
+    nullifiers
+        .into_iter()
+        .fold(Response::keep_state(), |response, nf| {
+            response.send(
+                SyncMessage::new(nullifier_actor(program, &nf), &Message::Spend { period })
+                    .with_pda_seeds([nullifier_seed(&nf)]),
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
-    use participation_core::{Message, Revision};
+    use lee_core::account::{AccountId, Actor};
+    use participation_core::Revision;
 
     use super::*;
     use crate::{
@@ -185,6 +219,93 @@ mod tests {
         };
         let _response = handle(
             &deliver(period_actor(PROGRAM, PERIOD + 1), None, &[], &message),
+            message,
+        );
+    }
+
+    fn published(root: MerkleNode) -> Vec<u8> {
+        encode(&PeriodState {
+            period: PERIOD,
+            revision: 0,
+            root,
+            leaf_count: 10,
+        })
+    }
+
+    fn claim_from(from: Option<Actor>, root: MerkleNode, pre_state: &[u8]) -> Response {
+        let message = Message::Claim {
+            period: PERIOD,
+            root,
+            leaf_count: 10,
+            nullifiers: vec![Nullifier([6; 32]), Nullifier([7; 32])],
+        };
+        handle(
+            &deliver(period_actor(PROGRAM, PERIOD), from, pre_state, &message),
+            message,
+        )
+    }
+
+    const fn participant() -> Actor {
+        Actor::new(AccountId::new([4; 32]), PROGRAM)
+    }
+
+    #[test]
+    fn a_claim_spends_each_nullifier_with_its_seed() {
+        let response = claim_from(Some(participant()), [1; 32], &published([1; 32]));
+        assert!(response.post_state.is_none());
+        let sent: Vec<_> = response
+            .sync_messages
+            .iter()
+            .map(|message| (message.to, message.pda_seeds.clone()))
+            .collect();
+        let expected: Vec<_> = [Nullifier([6; 32]), Nullifier([7; 32])]
+            .iter()
+            .map(|nf| (nullifier_actor(PROGRAM, nf), [nullifier_seed(nf)].into()))
+            .collect();
+        assert_eq!(sent, expected);
+    }
+
+    #[test]
+    #[should_panic(expected = "the claim names a superseded root")]
+    fn a_claim_against_another_root_fails() {
+        let _response = claim_from(Some(participant()), [1; 32], &published([2; 32]));
+    }
+
+    #[test]
+    #[should_panic(expected = "period 3 is not published")]
+    fn a_claim_to_an_unpublished_period_fails() {
+        let _response = claim_from(Some(participant()), [1; 32], &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "claims come from the program's participant actor")]
+    fn a_claim_from_outside_the_program_fails() {
+        let outside = Some(Actor::new(AccountId::new([4; 32]), AccountId::new([5; 32])));
+        let _response = claim_from(outside, [1; 32], &published([1; 32]));
+    }
+
+    #[test]
+    #[should_panic(expected = "claims come from the program's participant actor")]
+    fn a_claim_as_the_root_call_fails() {
+        let _response = claim_from(None, [1; 32], &published([1; 32]));
+    }
+
+    #[test]
+    #[should_panic(expected = "not period 4's actor")]
+    fn a_claim_for_one_period_fails_at_another_periods_actor() {
+        let message = Message::Claim {
+            period: PERIOD + 1,
+            root: [1; 32],
+            leaf_count: 10,
+            nullifiers: vec![Nullifier([6; 32])],
+        };
+        let _response = handle(
+            &deliver(
+                period_actor(PROGRAM, PERIOD),
+                Some(participant()),
+                &published([1; 32]),
+                &message,
+            ),
             message,
         );
     }

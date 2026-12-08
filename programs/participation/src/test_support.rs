@@ -8,8 +8,10 @@ use lee_core::{
     program::ReceiveInput,
 };
 use participation_core::{
-    MerkleIndex, MerkleNode, Message, Period, Revision, Signature, encode,
+    MerkleIndex, MerkleNode, Message, Opening, Period, Revision, Signature, VoucherSecret, encode,
+    merkle::MerkleTree,
     oracle::{Publication, publication_message},
+    voucher::voucher_commitment,
 };
 
 pub const PROGRAM: AccountId = AccountId::new([9; 32]);
@@ -29,6 +31,38 @@ pub fn deliver(
         pre_state: ActorState::from(pre_state.to_vec()),
         message: encode(message),
     }
+}
+
+/// `deliver`, carrying a grant over the receiver, as an owner's authorization does.
+pub fn deliver_authorized(receiver: Actor, pre_state: &[u8], message: &Message) -> ReceiveInput {
+    ReceiveInput {
+        grants: BTreeSet::from([receiver]),
+        ..deliver(receiver, None, pre_state, message)
+    }
+}
+
+pub fn secret(i: u8) -> VoucherSecret {
+    VoucherSecret([i; 32])
+}
+
+/// A period's tree over the vouchers of `secrets`, in order.
+pub fn tree(secrets: &[VoucherSecret]) -> MerkleTree {
+    MerkleTree::build(&secrets.iter().map(voucher_commitment).collect::<Vec<_>>())
+}
+
+/// The openings of the vouchers at `indices` in `tree`, whose secrets are `secrets`.
+pub fn openings(
+    tree: &MerkleTree,
+    secrets: &[VoucherSecret],
+    indices: &[MerkleIndex],
+) -> Vec<Opening> {
+    indices
+        .iter()
+        .map(|&index| Opening {
+            secret: secrets[usize::try_from(index).unwrap()],
+            path: tree.path(index),
+        })
+        .collect()
 }
 
 pub fn sign(

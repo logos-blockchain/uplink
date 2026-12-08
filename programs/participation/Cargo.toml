@@ -13,8 +13,6 @@ participation_core.workspace = true
 
 [dev-dependencies]
 lee = { workspace = true, features = ["test-utils", "prove"] }
-test_programs.workspace = true
-test_guest_core.workspace = true
 borsh.workspace = true
 ed25519-dalek.workspace = true
 participation_methods.workspace = true
