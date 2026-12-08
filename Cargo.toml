@@ -17,14 +17,21 @@ license = "MIT"
 lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 build_utils = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+wallet = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 
 participation_core = { path = "programs/participation/core" }
 participation_program = { path = "programs/participation" }
 participation_methods = { path = "programs/participation/methods", features = ["artifacts"] }
+participation_oracle = { path = "oracle" }
 
+anyhow = "1.0.98"
 borsh = "1.5.7"
+clap = { version = "4.5.42", features = ["derive", "env"] }
 ed25519-dalek = { version = "2.2.0", default-features = false }
+hex = "0.4.3"
 risc0-zkvm = { version = "3.1.0", default-features = false, features = ['std'] }
+tokio = { version = "1.50", features = ["macros", "rt-multi-thread"] }
 
 [workspace.lints.rust]
 warnings = "deny"
