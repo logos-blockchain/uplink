@@ -42,7 +42,10 @@ fn state() -> V03State {
 
 fn pda(seed: u8) -> (PdaSeed, Actor) {
     let seed = PdaSeed::new([seed; 32]);
-    let actor = Actor::new(AccountId::for_public_pda(&program_id(), &seed), program_id());
+    let actor = Actor::new(
+        AccountId::for_public_pda(&program_id(), &seed),
+        program_id(),
+    );
     (seed, actor)
 }
 
@@ -102,7 +105,11 @@ fn prove_private(
 }
 
 /// A fee-exempt public root call to `to`, with no signer, carrying `evidence`.
-fn public_root(to: Actor, script: &Script, evidence: Vec<PublicAccountEvidence>) -> PublicTransaction {
+fn public_root(
+    to: Actor,
+    script: &Script,
+    evidence: Vec<PublicAccountEvidence>,
+) -> PublicTransaction {
     let mut message =
         public_transaction::Message::try_new(to, signed_by([to], []), BTreeMap::new(), script)
             .unwrap();
@@ -140,9 +147,9 @@ fn own_program() -> BTreeSet<AccountId> {
 fn a_private_root_writes_itself_and_a_seeded_pda() {
     let mut state = state();
     let (seed, period) = pda(1);
-    let script = Script::write(vec![1])
-        .authorized()
-        .send(SyncMessage::new(period, &Script::write(vec![2]).from(program_id())).with_pda_seeds([seed]));
+    let script = Script::write(vec![1]).authorized().send(
+        SyncMessage::new(period, &Script::write(vec![2]).from(program_id())).with_pda_seeds([seed]),
+    );
 
     let tx = prove_private(&script, vec![period], own_program()).unwrap();
 
@@ -158,7 +165,10 @@ fn a_private_root_writes_itself_and_a_seeded_pda() {
         .collect();
     assert_eq!(crossings.len(), 1);
     assert_eq!(crossings[0].program_account_id, program_id());
-    assert_eq!(crossings[0].account_id, participant().account_id.blinded(&BLINDING));
+    assert_eq!(
+        crossings[0].account_id,
+        participant().account_id.blinded(&BLINDING)
+    );
 
     state
         .transition_from_privacy_preserving_transaction(&tx, 1, 0)
@@ -239,8 +249,11 @@ fn a_failing_public_step_reverts_the_whole_claim() {
     let script = Script::write(vec![1])
         .send(SyncMessage::new(first, &Script::write(vec![2])).with_pda_seeds([seed_a]))
         .send(
-            SyncMessage::new(second, &Script::write(vec![3]).from(AccountId::new([0xee; 32])))
-                .with_pda_seeds([seed_b]),
+            SyncMessage::new(
+                second,
+                &Script::write(vec![3]).from(AccountId::new([0xee; 32])),
+            )
+            .with_pda_seeds([seed_b]),
         );
     let root_before = state.commitment_root();
 

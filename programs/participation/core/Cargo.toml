@@ -9,3 +9,6 @@ workspace = true
 
 [dependencies]
 lee_core.workspace = true
+borsh.workspace = true
+ed25519-dalek.workspace = true
+risc0-zkvm.workspace = true

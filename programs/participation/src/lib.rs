@@ -1,7 +1,7 @@
 //! The participation program's actor handlers.
 
-pub use participation_core as core;
 use lee_core::program::{ReceiveInput, Response};
+pub use participation_core as core;
 
 /// Handles one delivery to any of the program's actors.
 #[must_use]
