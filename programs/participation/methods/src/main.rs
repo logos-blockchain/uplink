@@ -1,1 +1,1 @@
-lee_core::actor_entrypoint!(raw participation_program::handle);
+lee_core::actor_entrypoint!(participation_program::handle);

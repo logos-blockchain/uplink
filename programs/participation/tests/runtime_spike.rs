@@ -2,6 +2,11 @@
 //! `scripted` test guest in place of the participation guest. Removed once commits 4 and 5's
 //! runtime tests cover the same behaviour.
 
+#![expect(
+    clippy::tests_outside_test_module,
+    reason = "integration tests live outside a test module"
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use lee::{
@@ -24,7 +29,7 @@ use test_guest_core::Script;
 
 const BLINDING: [u8; 32] = [42; 32];
 
-fn scripted() -> Program {
+const fn scripted() -> Program {
     test_programs::scripted()
 }
 
@@ -158,9 +163,12 @@ fn a_private_root_writes_itself_and_a_seeded_pda() {
         .execution
         .boundary
         .iter()
-        .filter_map(|step| match step {
-            BoundaryStep::PrivateToPublic(delivery) => Some(delivery.envelope.from),
-            _ => None,
+        .filter_map(|step| {
+            if let BoundaryStep::PrivateToPublic(delivery) = step {
+                Some(delivery.envelope.from)
+            } else {
+                None
+            }
         })
         .collect();
     assert_eq!(crossings.len(), 1);

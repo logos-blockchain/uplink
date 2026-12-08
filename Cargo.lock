@@ -2374,9 +2374,11 @@ name = "participation_program"
 version = "0.1.0"
 dependencies = [
  "borsh",
+ "ed25519-dalek",
  "lee",
  "lee_core",
  "participation_core",
+ "participation_methods",
  "test_guest_core",
  "test_programs",
 ]
