@@ -1,0 +1,32 @@
+[package]
+name = "participation_methods"
+version = "0.1.0"
+edition = "2024"
+license = { workspace = true }
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "participation"
+path = "src/main.rs"
+required-features = ["guest"]
+
+[features]
+# Not a default: `cargo risczero build` drops `--no-default-features`, which would pull the host-only
+# `lee` into the guest.
+
+# Library target only: embeds the reproducibly built binary from `artifacts/programs/participation/`
+# and packs it into a `Program`.
+artifacts = ["dep:build_utils", "dep:lee"]
+
+# Dependencies of the guest binary, built for the zkVM by `just build-artifacts`.
+guest = ["dep:lee_core", "dep:participation_program"]
+
+[dependencies]
+lee = { workspace = true, optional = true }
+lee_core = { workspace = true, optional = true }
+participation_program = { workspace = true, optional = true }
+
+[build-dependencies]
+build_utils = { workspace = true, optional = true }
