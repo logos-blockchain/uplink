@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, anyhow};
-use lee::{AccountId, privacy_preserving_transaction::circuit::ProgramCatalog, program::Program};
+use lee::{
+    AccountId, error::LeeError, privacy_preserving_transaction::circuit::ProgramCatalog,
+    program::Program,
+};
 use participation_core::{
     MerkleIndex, MerkleNode, Message, Opening, ParticipationState, Period, PeriodState, Points,
     actors::{nullifier_seed, period_actor, period_seed},
@@ -12,8 +15,8 @@ use participation_core::{
 };
 use rand::RngCore as _;
 use wallet::{
-    AccountIdentity, AccountMention, WalletCore, WalletSequencerClient,
-    account::AccountIdWithPrivacy,
+    AccountIdentity, AccountMention, ExecutionFailureKind, FeeParams, WalletCore,
+    WalletSequencerClient, account::AccountIdWithPrivacy,
 };
 
 use crate::ClaimBackend;
@@ -23,9 +26,19 @@ pub struct LezBackend<'wallet, C: WalletSequencerClient> {
     pub wallet: &'wallet mut WalletCore<C>,
     pub program: AccountId,
     pub participant: AccountId,
-    /// Who pays each claim's fee: a private account keeps the claim unlinked; a public one links
-    /// itself to it. `None` lets the wallet choose.
-    pub fee_payer: Option<AccountId>,
+    /// Who pays each claim's fee. `None` lets the wallet choose among the claim's private
+    /// accounts.
+    pub fee_payer: Option<FeePayer>,
+}
+
+/// A claim's fee payer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeePayer {
+    /// An owned private account, paying inside the proof: the claim stays unlinked.
+    Private(AccountId),
+    /// An owned public account, which signs the claim and declares its fee: it links itself to the
+    /// claim.
+    Public(AccountId),
 }
 
 impl<C: WalletSequencerClient> LezBackend<'_, C> {
@@ -49,6 +62,10 @@ impl<C: WalletSequencerClient> LezBackend<'_, C> {
             .select_program_actor_state(self.program)
             .without_authorization()
         };
+        let public_payer = match self.fee_payer {
+            Some(FeePayer::Public(payer)) => Some(AccountIdentity::Public(payer).balance()),
+            Some(FeePayer::Private(_)) | None => None,
+        };
         std::iter::once(participant)
             .chain(std::iter::once(public(period_seed(period))))
             .chain(
@@ -56,6 +73,7 @@ impl<C: WalletSequencerClient> LezBackend<'_, C> {
                     .iter()
                     .map(|opening| public(nullifier_seed(&nullifier(&opening.secret)))),
             )
+            .chain(public_payer)
             .collect()
     }
 }
@@ -84,21 +102,38 @@ impl<C: WalletSequencerClient> ClaimBackend for LezBackend<'_, C> {
         };
         let programs =
             ProgramCatalog::from([(self.program, participation_methods::participation())]);
+        // A public payer is set as the wallet's payer for this send; a private one is named to it.
+        let private_payer = match self.fee_payer {
+            Some(FeePayer::Private(payer)) => Some(payer),
+            Some(FeePayer::Public(payer)) => {
+                self.wallet.set_fee_params(FeeParams {
+                    payer: Some(AccountIdWithPrivacy::Public(payer)),
+                    ..FeeParams::default()
+                });
+                None
+            }
+            None => None,
+        };
+        let mentions = self.mentions(period, openings);
         let sent = self
             .wallet
             .send_privacy_preserving_tx_with_pre_check(
-                self.mentions(period, openings),
+                mentions,
                 0,
                 Program::serialize_message(message)?,
                 &programs,
-                self.fee_payer,
+                private_payer,
                 |_| Ok(()),
             )
             .await;
+        self.wallet.set_fee_params(FeeParams::default());
         // Proving runs the public part against the state just read, so a voucher already claimed
-        // fails here, before anything is sent.
-        let Ok((hash, _)) = sent else {
-            return Ok(false);
+        // makes the program fail here, before anything is sent. Any other error stops the claim: it
+        // must never be taken for a spent voucher.
+        let (hash, _) = match sent {
+            Ok(sent) => sent,
+            Err(error) if is_program_failure(&error) => return Ok(false),
+            Err(error) => return Err(anyhow!("the claim could not be built: {error}")),
         };
         self.wallet.poll_transaction(hash).await?;
         let landed = self
@@ -111,6 +146,20 @@ impl<C: WalletSequencerClient> ClaimBackend for LezBackend<'_, C> {
         self.wallet.sync_to_latest_block().await?;
         Ok(landed)
     }
+}
+
+/// Whether `error` is the program refusing the batch (a voucher already claimed, or the period's
+/// root replaced), rather than a wallet or network failure.
+const fn is_program_failure(error: &ExecutionFailureKind) -> bool {
+    matches!(
+        error,
+        ExecutionFailureKind::SimulatedRevert(_)
+            | ExecutionFailureKind::TransactionBuildError(
+                LeeError::ProgramExecutionFailed(_)
+                    | LeeError::ProgramExitedWithCode { .. }
+                    | LeeError::InvalidProgramBehavior(_)
+            )
+    )
 }
 
 /// `participant`'s points per period, from the wallet's synced private state.
