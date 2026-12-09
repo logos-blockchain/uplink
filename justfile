@@ -20,7 +20,11 @@ build-guest:
 
 # Print where Cargo checked out the pinned LEZ release.
 lez-checkout:
-    @cargo metadata --format-version 1 | python3 -c 'import json, os, sys; print(next(os.path.dirname(os.path.dirname(p["manifest_path"])) for p in json.load(sys.stdin)["packages"] if p["name"] == "lee"))'
+    @cargo metadata --format-version 1 | python3 -c 'import json, os, sys; print(next(os.path.dirname(os.path.dirname(p["manifest_path"])) for p in json.load(sys.stdin)["packages"] if p["name"] == "test_fixtures"))'
+
+# LEZ's test harness runs a Bedrock node it expects inside its own checkout, so resolve it there.
+resolve-bedrock-node:
+    bash "$(just lez-checkout)/bedrock/tools/resolve_bedrock_node_in_docker.sh"
 
 # Clippy cannot build the guest, so it skips it and uses the committed artifact.
 clippy:
@@ -30,7 +34,7 @@ clippy:
 test-unit:
     RISC0_DEV_MODE=1 cargo test --workspace --exclude participation_integration_tests -j 4 -- --test-threads 2
 
-# Everything, including the end-to-end tests, which need Docker.
+# Everything, including the end-to-end tests, which need Docker and `just resolve-bedrock-node`.
 test:
     RISC0_DEV_MODE=1 cargo test --workspace -j 4 -- --test-threads 2
 

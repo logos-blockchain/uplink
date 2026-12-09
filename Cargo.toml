@@ -19,6 +19,9 @@ lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git
 build_utils = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 wallet = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+program_loader_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+sequencer_service_rpc = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+lez_integration_tests = { package = "integration_tests", git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 
 participation_core = { path = "programs/participation/core" }
 participation_program = { path = "programs/participation" }
