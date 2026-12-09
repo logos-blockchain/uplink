@@ -6,7 +6,7 @@ The program replaces Uplink's referral program but shares no code with it. It bo
 
 This plan uses a **toy voucher opening**: a voucher commitment is `SHA256(tag || secret)`, not Bedrock's `Poseidon2(REWARD_VOUCHER, secret)`. The Merkle tree, the nullifiers, the points and the oracle are implemented in full. The opening sits behind one function, so the real one replaces it without changing any account, message or tree format (see *Toy voucher opening*).
 
-The work lives in a personal repository, not in LEZ. It pins one LEZ release, `v0.4.1` (the actor model), and every LEZ crate comes from that tag.
+The work lives in the Uplink repository, in place of the referral program, not in LEZ. It pins one LEZ release, `v0.4.1` (the actor model), and every LEZ crate comes from that tag.
 
 | # | Commit | What it does | Depends on | Rough diff |
 | --- | --- | --- | --- | ---: |
