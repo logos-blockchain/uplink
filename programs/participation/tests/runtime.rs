@@ -25,12 +25,13 @@ use lee_core::{
     execution_state::{ExecutionError, PublicExecutionContext, TransactionEntry},
 };
 use participation_core::{
-    MerkleIndex, MerkleNode, Message, Nullifier, Opening, Period, PeriodState, Revision, Spent,
-    VoucherSecret,
+    FIRST_PERIOD, MerkleIndex, MerkleNode, Message, Nullifier, Opening, Period, PeriodState,
+    Revision, Spent, VoucherSecret,
     actors::{nullifier_actor, period_actor, period_seed},
-    decode,
+    closed_by, decode,
     merkle::MerkleTree,
     oracle::{Publication, publication_message},
+    predecessor,
     voucher::{nullifier, voucher_commitment},
 };
 
@@ -170,15 +171,38 @@ fn publish_tx(
         leaf_count,
         signature,
     };
-    let mut tx_message =
-        public_transaction::Message::try_new(to, signed_by([to], []), BTreeMap::new(), &message)
-            .unwrap();
-    if with_evidence {
-        tx_message.admission_evidence = vec![PublicAccountEvidence::Pda {
+    // A first publication also messages its predecessor and the period it closes.
+    let others: Vec<Period> = if revision == 0 {
+        predecessor(period)
+            .into_iter()
+            .chain(closed_by(period))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let declared: Vec<_> = std::iter::once(to)
+        .chain(
+            others
+                .iter()
+                .map(|other| period_actor(program_id(), *other)),
+        )
+        .collect();
+    let mut tx_message = public_transaction::Message::try_new(
+        to,
+        signed_by(declared, []),
+        BTreeMap::new(),
+        &message,
+    )
+    .unwrap();
+    tx_message.admission_evidence = others
+        .iter()
+        .copied()
+        .chain(with_evidence.then_some(period))
+        .map(|evidenced| PublicAccountEvidence::Pda {
             program: program_id(),
-            seed: period_seed(period),
-        }];
-    }
+            seed: period_seed(evidenced),
+        })
+        .collect();
     let witness_set = public_transaction::WitnessSet::sign(&tx_message, &[0; 32], &[]);
     PublicTransaction::new(tx_message, witness_set)
 }
@@ -208,24 +232,25 @@ fn a_first_publication_needs_the_period_evidence() {
 
     assert!(matches!(
         execution_error(state.transition_from_public_transaction(
-            &publish_tx(3, 0, [1; 32], 10, false),
+            &publish_tx(0, 0, [1; 32], 10, false),
             1,
             0
         )),
         ExecutionError::UnadmittedPublicActor { .. }
     ));
-    assert_eq!(period_state(&state, 3), None);
+    assert_eq!(period_state(&state, 0), None);
 
     state
-        .transition_from_public_transaction(&publish_tx(3, 0, [1; 32], 10, true), 1, 0)
+        .transition_from_public_transaction(&publish_tx(0, 0, [1; 32], 10, true), 1, 0)
         .unwrap();
     assert_eq!(
-        period_state(&state, 3),
+        period_state(&state, 0),
         Some(PeriodState {
-            period: 3,
+            period: 0,
             revision: 0,
             root: [1; 32],
             leaf_count: 10,
+            closed: false,
         })
     );
 }
@@ -234,13 +259,13 @@ fn a_first_publication_needs_the_period_evidence() {
 fn a_fix_carrying_the_evidence_replaces_the_root() {
     let mut state = state();
     state
-        .transition_from_public_transaction(&publish_tx(3, 0, [1; 32], 10, true), 1, 0)
+        .transition_from_public_transaction(&publish_tx(0, 0, [1; 32], 10, true), 1, 0)
         .unwrap();
     state
-        .transition_from_public_transaction(&publish_tx(3, 1, [2; 32], 11, true), 2, 0)
+        .transition_from_public_transaction(&publish_tx(0, 1, [2; 32], 11, true), 2, 0)
         .unwrap();
 
-    let stored = period_state(&state, 3).unwrap();
+    let stored = period_state(&state, 0).unwrap();
     assert_eq!(
         (stored.revision, stored.root, stored.leaf_count),
         (1, [2; 32], 11)
@@ -250,12 +275,12 @@ fn a_fix_carrying_the_evidence_replaces_the_root() {
 #[test]
 fn a_resent_first_publication_is_refused_after_a_fix() {
     let mut state = state();
-    let first = publish_tx(3, 0, [1; 32], 10, true);
+    let first = publish_tx(0, 0, [1; 32], 10, true);
     state
         .transition_from_public_transaction(&first, 1, 0)
         .unwrap();
     state
-        .transition_from_public_transaction(&publish_tx(3, 1, [2; 32], 11, true), 2, 0)
+        .transition_from_public_transaction(&publish_tx(0, 1, [2; 32], 11, true), 2, 0)
         .unwrap();
 
     assert!(
@@ -263,7 +288,7 @@ fn a_resent_first_publication_is_refused_after_a_fix() {
             .transition_from_public_transaction(&first, 3, 0)
             .is_err()
     );
-    assert_eq!(period_state(&state, 3).unwrap().root, [2; 32]);
+    assert_eq!(period_state(&state, 0).unwrap().root, [2; 32]);
 }
 
 // ── Claims ──
@@ -293,7 +318,20 @@ const fn keys(n: u8) -> TestPrivateKeys {
     }
 }
 
+/// Publishes `tree` as `period`'s `revision`, after publishing any earlier period still missing
+/// (with a filler root), as the oracle publishes in order.
 fn publish(state: &mut V03State, period: Period, revision: Revision, tree: &MerkleTree) {
+    for earlier in FIRST_PERIOD..period {
+        if period_state(state, earlier).is_none() {
+            state
+                .transition_from_public_transaction(
+                    &publish_tx(earlier, 0, [0xee; 32], 1, true),
+                    1,
+                    0,
+                )
+                .unwrap();
+        }
+    }
     state
         .transition_from_public_transaction(
             &publish_tx(period, revision, tree.root(), tree.leaf_count(), true),
@@ -535,4 +573,112 @@ fn a_claim_sent_straight_to_the_period_fails() {
             .is_err()
     );
     assert_eq!(spent(&state, &nullifier(&secrets[0])), None);
+}
+
+#[test]
+fn a_period_cannot_be_published_before_its_predecessor() {
+    let mut state = state();
+    assert!(
+        state
+            .transition_from_public_transaction(&publish_tx(1, 0, [1; 32], 10, true), 1, 0)
+            .is_err()
+    );
+    assert_eq!(period_state(&state, 1), None);
+}
+
+// Period k's vouchers are claimable while k + 1 and k + 2 run: until k + 2 is published.
+#[test]
+fn claims_close_when_the_period_two_later_is_published() {
+    let mut state = state();
+    let secrets: Vec<_> = (1..=4).map(secret).collect();
+    let tree = tree(&secrets);
+    let claim = |keys, index: &'static [MerkleIndex]| Claim {
+        keys,
+        period: 0,
+        tree: &tree,
+        secrets: &secrets,
+        indices: index,
+    };
+    publish(&mut state, 0, 0, &tree);
+    assert!(claim(keys(1), &[0]).submit(&mut state));
+
+    publish(&mut state, 1, 0, &tree);
+    assert!(claim(keys(2), &[1]).submit(&mut state));
+    assert!(!period_state(&state, 0).unwrap().closed);
+
+    publish(&mut state, 2, 0, &tree);
+    assert!(period_state(&state, 0).unwrap().closed);
+    assert!(!claim(keys(3), &[2]).submit(&mut state));
+    assert_eq!(spent(&state, &nullifier(&secrets[2])), None);
+    assert!(
+        state
+            .transition_from_public_transaction(&publish_tx(0, 1, [9; 32], 4, true), 4, 0)
+            .is_err()
+    );
+}
+
+// A claim proved while its period was open, but included after the period closed, reverts whole.
+#[test]
+fn a_claim_proved_before_the_deadline_but_included_after_reverts() {
+    let mut state = state();
+    let secrets: Vec<_> = (1..=4).map(secret).collect();
+    let tree = tree(&secrets);
+    publish(&mut state, 0, 0, &tree);
+    publish(&mut state, 1, 0, &tree);
+    let claim = Claim {
+        keys: keys(1),
+        period: 0,
+        tree: &tree,
+        secrets: &secrets,
+        indices: &[0, 1],
+    };
+    let tx = claim.prove(&state, 2).unwrap();
+
+    publish(&mut state, 2, 0, &tree);
+    let commitments = state.commitment_root();
+    assert!(
+        state
+            .transition_from_privacy_preserving_transaction(&tx, 3, 0)
+            .is_err()
+    );
+    for nf in claim.nullifiers() {
+        assert_eq!(spent(&state, &nf), None);
+    }
+    assert_eq!(state.commitment_root(), commitments);
+}
+
+// Closing period k leaves k + 1 open until k + 3 is published.
+#[test]
+fn closing_a_period_leaves_the_next_one_open() {
+    let mut state = state();
+    let secrets: Vec<_> = (1..=4).map(secret).collect();
+    let tree = tree(&secrets);
+    for period in 0..=2 {
+        publish(&mut state, period, 0, &tree);
+    }
+    assert!(period_state(&state, 0).unwrap().closed);
+    assert!(!period_state(&state, 1).unwrap().closed);
+    assert!(
+        Claim {
+            keys: keys(1),
+            period: 1,
+            tree: &tree,
+            secrets: &secrets,
+            indices: &[0],
+        }
+        .submit(&mut state)
+    );
+
+    publish(&mut state, 3, 0, &tree);
+    assert!(period_state(&state, 1).unwrap().closed);
+    assert!(
+        !Claim {
+            keys: keys(2),
+            period: 1,
+            tree: &tree,
+            secrets: &secrets,
+            indices: &[1],
+        }
+        .submit(&mut state)
+    );
 }

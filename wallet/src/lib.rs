@@ -144,6 +144,7 @@ async fn ensure_current(
     let Some(state) = backend.period_state(period).await? else {
         bail!("period {period} is not published");
     };
+    ensure!(!state.closed, "period {period}'s claims have closed");
     ensure!(
         (state.root, state.leaf_count) == (root, leaf_count),
         "period {period}'s root was replaced (revision {}): get paths under the current root",
@@ -169,6 +170,10 @@ mod tests {
         spent: BTreeSet<Nullifier>,
         state: Option<PeriodState>,
         submitted: Vec<usize>,
+        /// Closes the period once this many batches have landed, as the next-but-one period's
+        /// publication would.
+        close_after: Option<usize>,
+        landed: usize,
     }
 
     impl ClaimBackend for Fake {
@@ -188,11 +193,20 @@ mod tests {
                 .iter()
                 .map(|opening| nullifier(&opening.secret))
                 .collect();
-            let current = self.state.as_ref().is_some_and(|state| state.root == root);
+            let current = self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.root == root && !state.closed);
             if !current || nullifiers.iter().any(|nf| self.spent.contains(nf)) {
                 return Ok(false);
             }
             self.spent.extend(nullifiers);
+            self.landed = self.landed.saturating_add(1);
+            if self.close_after == Some(self.landed)
+                && let Some(state) = self.state.as_mut()
+            {
+                state.closed = true;
+            }
             Ok(true)
         }
     }
@@ -284,8 +298,11 @@ mod tests {
                 revision: 0,
                 root: tree.root(),
                 leaf_count: tree.leaf_count(),
+                closed: false,
             }),
             submitted: Vec::new(),
+            close_after: None,
+            landed: 0,
         }
     }
 
@@ -343,6 +360,45 @@ mod tests {
         assert_eq!(fake.submitted, vec![8, 4, 4, 2, 1, 1, 2]);
         assert!(setup.record.contains(&elsewhere));
         assert_eq!(fake.spent.len(), 8);
+    }
+
+    #[tokio::test]
+    async fn a_closed_period_stops_the_claim_and_records_nothing() {
+        let mut setup = setup(4, "closed");
+        let mut fake = fake(&setup.tree);
+        fake.state = Some(PeriodState {
+            closed: true,
+            ..fake.state.clone().unwrap()
+        });
+        let error = run(&mut fake, &mut setup).await.unwrap_err();
+        assert!(error.to_string().contains("claims have closed"), "{error}");
+        assert!(fake.submitted.is_empty());
+        assert!(!setup.record.contains(&nullifier(&setup.openings[0].secret)));
+    }
+
+    #[tokio::test]
+    async fn a_deadline_passing_mid_claim_stops_it_and_keeps_what_landed() {
+        let count = u32::try_from(MAX_CLAIM_VOUCHERS).unwrap() + 4;
+        let mut setup = setup(count, "midclose");
+        let mut fake = fake(&setup.tree);
+        fake.close_after = Some(1);
+
+        let error = run(&mut fake, &mut setup).await.unwrap_err();
+        assert!(error.to_string().contains("claims have closed"), "{error}");
+        // The first batch landed and is recorded; the second failed on the closed period and was
+        // not halved, nor taken for vouchers claimed elsewhere.
+        assert_eq!(fake.submitted, vec![MAX_CLAIM_VOUCHERS, 4]);
+        let (landed, refused) = setup.openings.split_at(MAX_CLAIM_VOUCHERS);
+        assert!(
+            landed
+                .iter()
+                .all(|opening| setup.record.contains(&nullifier(&opening.secret)))
+        );
+        assert!(
+            refused
+                .iter()
+                .all(|opening| !setup.record.contains(&nullifier(&opening.secret)))
+        );
     }
 
     #[tokio::test]

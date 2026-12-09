@@ -3,9 +3,10 @@
 use lee_core::program::{ReceiveInput, Response, SyncMessage};
 use participation_core::{
     MerkleIndex, MerkleNode, Message, Nullifier, Period, PeriodState, Signature,
-    actors::{nullifier_actor, nullifier_seed, period_actor},
-    decode, encode,
+    actors::{nullifier_actor, nullifier_seed, period_actor, period_seed},
+    closed_by, decode, encode,
     oracle::{Publication, verify_publication},
+    predecessor,
 };
 
 fn assert_receiver(input: &ReceiveInput, period: Period) {
@@ -17,8 +18,19 @@ fn assert_receiver(input: &ReceiveInput, period: Period) {
     );
 }
 
+/// A message to another period's actor, reached with its seed.
+fn to_period(
+    program: lee_core::account::AccountId,
+    period: Period,
+    message: &Message,
+) -> SyncMessage {
+    SyncMessage::new(period_actor(program, period), message).with_pda_seeds([period_seed(period)])
+}
+
 /// Stores the period's first root, or replaces it: the revision follows from the state, and the
-/// oracle's signature must be for it.
+/// oracle's signature must be for it. A first publication requires its predecessor's, so periods
+/// are published in order, and closes the claims of the period `CLAIM_PERIODS` - 1 back. A closed
+/// period can't be fixed.
 pub fn publish(
     input: &ReceiveInput,
     period: Period,
@@ -30,6 +42,10 @@ pub fn publish(
     assert!(leaf_count > 0, "a period has at least one voucher");
 
     let revision = decode::<PeriodState>(&input.pre_state).map_or(0, |state| {
+        assert!(
+            !state.closed,
+            "period {period} is closed: its claims are over"
+        );
         state
             .revision
             .checked_add(1)
@@ -48,11 +64,59 @@ pub fn publish(
         "not signed by the oracle key for revision {revision}"
     );
 
-    Response::set_state(encode(&PeriodState {
+    let mut response = Response::set_state(encode(&PeriodState {
         period,
         revision,
         root,
         leaf_count,
+        closed: false,
+    }));
+    if revision == 0 {
+        let program = input.receiver.program_account_id;
+        if let Some(previous) = predecessor(period) {
+            response = response.send(to_period(
+                program,
+                previous,
+                &Message::ConfirmPublished { period: previous },
+            ));
+        }
+        if let Some(closed) = closed_by(period) {
+            response = response.send(to_period(
+                program,
+                closed,
+                &Message::Close { period: closed },
+            ));
+        }
+    }
+    response
+}
+
+/// Refuses unless this period is published: its successor's first publication asks.
+pub fn confirm_published(input: &ReceiveInput, period: Period) -> Response {
+    assert_receiver(input, period);
+    assert!(
+        input.from_own_program(),
+        "only a period actor asks for its predecessor"
+    );
+    assert!(
+        decode::<PeriodState>(&input.pre_state).is_some(),
+        "period {period} is not published: periods are published in order"
+    );
+    Response::keep_state()
+}
+
+/// Closes this period's claims: a later period's first publication sends it.
+pub fn close(input: &ReceiveInput, period: Period) -> Response {
+    assert_receiver(input, period);
+    assert!(
+        input.from_own_program(),
+        "only a period actor closes a period"
+    );
+    let state: PeriodState =
+        decode(&input.pre_state).unwrap_or_else(|| panic!("period {period} is not published"));
+    Response::set_state(encode(&PeriodState {
+        closed: true,
+        ..state
     }))
 }
 
@@ -72,6 +136,7 @@ pub fn claim(
     );
     let state: PeriodState =
         decode(&input.pre_state).unwrap_or_else(|| panic!("period {period} is not published"));
+    assert!(!state.closed, "period {period}'s claims have closed");
     assert_eq!(
         (root, leaf_count),
         (state.root, state.leaf_count),
@@ -138,6 +203,7 @@ mod tests {
                 revision: 0,
                 root: [1; 32],
                 leaf_count: 10,
+                closed: false,
             }
         );
         let second = publish(1, [2; 32], &encode(&stored(&first)));
@@ -198,6 +264,7 @@ mod tests {
             revision: Revision::MAX,
             root: [1; 32],
             leaf_count: 10,
+            closed: false,
         };
         let _response = publish(0, [2; 32], &encode(&last));
     }
@@ -229,6 +296,7 @@ mod tests {
             revision: 0,
             root,
             leaf_count: 10,
+            closed: false,
         })
     }
 
@@ -308,5 +376,228 @@ mod tests {
             ),
             message,
         );
+    }
+
+    /// The periods a response messages, and what.
+    fn sent(response: &Response) -> Vec<(Actor, Message)> {
+        response
+            .sync_messages
+            .iter()
+            .map(|message| {
+                assert_eq!(
+                    message.pda_seeds.len(),
+                    1,
+                    "a period is reached with its seed"
+                );
+                (message.to, borsh::from_slice(&message.message).unwrap())
+            })
+            .collect()
+    }
+
+    fn publish_period(period: Period, revision: Revision, pre_state: &[u8]) -> Response {
+        let message = Message::Publish {
+            period,
+            root: [1; 32],
+            leaf_count: 10,
+            signature: sign(period, revision, [1; 32], 10),
+        };
+        handle(
+            &deliver(period_actor(PROGRAM, period), None, pre_state, &message),
+            message,
+        )
+    }
+
+    fn state_of(period: Period, closed: bool) -> Vec<u8> {
+        encode(&PeriodState {
+            period,
+            revision: 0,
+            root: [1; 32],
+            leaf_count: 10,
+            closed,
+        })
+    }
+
+    fn deliver_from_period(period: Period, pre_state: &[u8], message: Message) -> Response {
+        handle(
+            &deliver(
+                period_actor(PROGRAM, period),
+                Some(period_actor(PROGRAM, period.saturating_add(1))),
+                pre_state,
+                &message,
+            ),
+            message,
+        )
+    }
+
+    #[test]
+    fn a_first_publication_confirms_its_predecessor_and_closes_two_back() {
+        assert_eq!(
+            sent(&publish_period(PERIOD, 0, &[])),
+            vec![
+                (
+                    period_actor(PROGRAM, PERIOD - 1),
+                    Message::ConfirmPublished { period: PERIOD - 1 }
+                ),
+                (
+                    period_actor(PROGRAM, PERIOD - 2),
+                    Message::Close { period: PERIOD - 2 }
+                ),
+            ]
+        );
+        assert!(sent(&publish_period(participation_core::FIRST_PERIOD, 0, &[])).is_empty());
+        assert_eq!(
+            sent(&publish_period(1, 0, &[])),
+            vec![(
+                period_actor(PROGRAM, 0),
+                Message::ConfirmPublished { period: 0 }
+            )]
+        );
+    }
+
+    #[test]
+    fn a_fix_messages_no_other_period() {
+        assert!(sent(&publish_period(PERIOD, 1, &state_of(PERIOD, false))).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "period 3 is closed: its claims are over")]
+    fn a_closed_period_cannot_be_fixed() {
+        let _response = publish_period(PERIOD, 1, &state_of(PERIOD, true));
+    }
+
+    #[test]
+    fn close_marks_the_period_closed_and_keeps_the_rest() {
+        let response = deliver_from_period(
+            PERIOD,
+            &state_of(PERIOD, false),
+            Message::Close { period: PERIOD },
+        );
+        assert_eq!(
+            stored(&response),
+            decode::<PeriodState>(&state_of(PERIOD, true)).unwrap()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "only a period actor closes a period")]
+    fn close_as_the_root_call_fails() {
+        let message = Message::Close { period: PERIOD };
+        let _response = handle(
+            &deliver(
+                period_actor(PROGRAM, PERIOD),
+                None,
+                &state_of(PERIOD, false),
+                &message,
+            ),
+            message,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "period 3 is not published: periods are published in order")]
+    fn publishing_out_of_order_fails_at_the_predecessor() {
+        let _response =
+            deliver_from_period(PERIOD, &[], Message::ConfirmPublished { period: PERIOD });
+    }
+
+    #[test]
+    fn a_published_predecessor_confirms_and_stays_as_it_was() {
+        let response = deliver_from_period(
+            PERIOD,
+            &state_of(PERIOD, false),
+            Message::ConfirmPublished { period: PERIOD },
+        );
+        assert!(response.post_state.is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "only a period actor asks for its predecessor")]
+    fn confirm_published_as_the_root_call_fails() {
+        let message = Message::ConfirmPublished { period: PERIOD };
+        let _response = handle(
+            &deliver(
+                period_actor(PROGRAM, PERIOD),
+                None,
+                &state_of(PERIOD, false),
+                &message,
+            ),
+            message,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "period 3's claims have closed")]
+    fn a_claim_to_a_closed_period_fails() {
+        let _response = claim_from(Some(participant()), [1; 32], &state_of(PERIOD, true));
+    }
+
+    const fn from_another_program() -> Actor {
+        Actor::new(AccountId::new([4; 32]), AccountId::new([5; 32]))
+    }
+
+    #[test]
+    #[should_panic(expected = "only a period actor closes a period")]
+    fn close_from_another_program_fails() {
+        let message = Message::Close { period: PERIOD };
+        let _response = handle(
+            &deliver(
+                period_actor(PROGRAM, PERIOD),
+                Some(from_another_program()),
+                &state_of(PERIOD, false),
+                &message,
+            ),
+            message,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "only a period actor asks for its predecessor")]
+    fn confirm_published_from_another_program_fails() {
+        let message = Message::ConfirmPublished { period: PERIOD };
+        let _response = handle(
+            &deliver(
+                period_actor(PROGRAM, PERIOD),
+                Some(from_another_program()),
+                &state_of(PERIOD, false),
+                &message,
+            ),
+            message,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "not period 3's actor")]
+    fn close_for_one_period_fails_at_another_periods_actor() {
+        let message = Message::Close { period: PERIOD };
+        let _response = handle(
+            &deliver(
+                period_actor(PROGRAM, PERIOD + 1),
+                Some(period_actor(PROGRAM, PERIOD + 2)),
+                &state_of(PERIOD + 1, false),
+                &message,
+            ),
+            message,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "not period 3's actor")]
+    fn confirm_published_for_one_period_fails_at_another_periods_actor() {
+        let message = Message::ConfirmPublished { period: PERIOD };
+        let _response = handle(
+            &deliver(
+                period_actor(PROGRAM, PERIOD + 1),
+                Some(period_actor(PROGRAM, PERIOD + 2)),
+                &state_of(PERIOD + 1, false),
+                &message,
+            ),
+            message,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "period 3 is not published")]
+    fn closing_an_unpublished_period_fails() {
+        let _response = deliver_from_period(PERIOD, &[], Message::Close { period: PERIOD });
     }
 }

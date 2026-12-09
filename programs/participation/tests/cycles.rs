@@ -173,6 +173,7 @@ fn period_claim_cycles(count: usize, root: [u8; 32]) -> u64 {
         revision: 0,
         root,
         leaf_count: TREE_LEAVES,
+        closed: false,
     };
     let message = Message::Claim {
         period: PERIOD,

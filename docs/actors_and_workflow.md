@@ -195,9 +195,15 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
 
 **Identity:** `period_actor(program, period)`, a public PDA of the program.
 
-**State:** `PeriodState { period, revision, root, leaf_count }`; empty until published.
+**State:** `PeriodState { period, revision, root, leaf_count, closed }`; empty until published.
 
-**Lifecycle:** empty → revision 0 (published) → revision 1, 2, … (fixes, unexpected). Every step is the same `Publish` message; the state decides the revision. The 256th fix fails (`u8` overflow) rather than wrapping to 0, which would make the first signature valid again.
+**Lifecycle:** empty → revision 0 (published) → revision 1, 2, … (fixes, unexpected) → closed. Every publication is the same `Publish` message; the state decides the revision. The 256th fix fails (`u8` overflow) rather than wrapping to 0, which would make the first signature valid again.
+
+**Order and deadline.** Periods are published in order, after they end, starting at `FIRST_PERIOD` (0). Period n's first publication sends two messages, each reached with the PDA's seed and each declared in the oracle's transaction:
+- `ConfirmPublished` to period n − 1, which refuses unless it is published: so periods can't be published out of order.
+- `Close` to period n − (`CLAIM_PERIODS` − 1) = n − 2, which sets `closed`.
+
+A closed period refuses `Claim` and fixes. So period k's vouchers can be claimed during k + 1 and k + 2: from k's publication until k + 2's. Fixes message no other period.
 
 ```rust
 // period.rs
@@ -318,6 +324,7 @@ The handler can't tell whether it is running privately. If a wallet sent `ProveC
 | --- | --- | --- |
 | Period (`Publish`) | signed by `ORACLE_PUBLIC_KEY` for the next revision | the oracle key |
 | Period (`Claim`) | from any actor of this program | only `participant::prove_claim` sends `Claim`, after verifying every opening |
+| Period (`ConfirmPublished`, `Close`) | from any actor of this program | only `period::publish` sends them, on a first publication |
 | Nullifier | from any actor of this program; empty state | only `period::claim` sends `Spend`, after checking the root |
 | Participant | root call, authorized | the private account's owner |
 
@@ -395,6 +402,9 @@ Public: the period, the root, the k nullifiers (and so k). Private: the particip
 | Publish or correct without the oracle key | period | signature doesn't verify |
 | Resend an earlier signed publication, or use one on another deployment | period | the signature covers the revision and the program |
 | A 256th fix | period | the revision would overflow |
+| Claim period k once period k + 2 is published | period | the period is closed |
+| Fix a closed period | period | the period is closed |
+| Publish period n before period n − 1 | period n − 1 | `ConfirmPublished`: not published |
 
 ### 6. Read points (user)
 

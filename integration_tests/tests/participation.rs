@@ -20,7 +20,8 @@ use participation_wallet::{
 use sequencer_service_rpc::RpcClient as _;
 use tokio::test;
 
-const PERIOD: Period = 3;
+// Periods are published in order from the first.
+const PERIOD: Period = participation_core::FIRST_PERIOD;
 
 struct Record(std::path::PathBuf);
 
@@ -382,4 +383,50 @@ async fn nothing_private_reaches_the_chain() -> Result<()> {
 
 async fn lez_funded_private(ctx: &mut TestContext) -> Result<AccountId> {
     lez_integration_tests::funded_private_account(ctx, 10_000_000).await
+}
+
+// Period k's claims close when period k + 2 is published; the wallet stops before proving.
+#[test]
+async fn claims_close_two_periods_later() -> Result<()> {
+    let Setup {
+        mut ctx,
+        program,
+        payer,
+    } = setup().await?;
+    let records = Record::new("deadline");
+    let secrets = secrets(0, 3);
+    let tree = tree(&secrets);
+    for period in PERIOD..=PERIOD + 2 {
+        publish_period(&ctx, program, period, &tree, Publishing::First).await?;
+    }
+    let skipped = publish_period(&ctx, program, PERIOD + 4, &tree, Publishing::First).await;
+    assert!(
+        format!("{:#}", skipped.unwrap_err()).contains("must be published before"),
+        "publishing must not skip a period"
+    );
+    let alice = new_account(&mut ctx, true, None).await?;
+
+    let late = claim_into(
+        &mut ctx,
+        program,
+        &Participant::new(alice, Some(FeePayer::Public(payer))),
+        &mut records.open("alice"),
+        PERIOD,
+        &tree,
+        openings(&tree, &secrets, [0]),
+    )
+    .await;
+    assert!(format!("{:#}", late.unwrap_err()).contains("claims have closed"));
+    let open = claim_into(
+        &mut ctx,
+        program,
+        &Participant::new(alice, Some(FeePayer::Public(payer))),
+        &mut records.open("alice"),
+        PERIOD + 1,
+        &tree,
+        openings(&tree, &secrets, [0]),
+    )
+    .await?;
+    assert_eq!(open.claimed, 1);
+    Ok(())
 }

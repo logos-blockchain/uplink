@@ -27,6 +27,9 @@ operator's own private account, and are redeemed at the end of the testnet.
 3. **Each voucher is spent once.** The period actor checks the root is current and spends each
    nullifier, a new PDA that refuses a second spend. The nullifier is domain-separated from
    Bedrock's own, so a claim here can't be linked to the Bedrock reward claim.
+4. **Claims have a deadline.** Period k's vouchers can be claimed during periods k + 1 and k + 2
+   (`CLAIM_PERIODS` = 3). Periods are published in order, after they end, so publishing period
+   k + 2 closes period k: no more claims, and no more fixes.
 
 [`docs/actors_and_workflow.md`](docs/actors_and_workflow.md) gives each actor's code and every
 workflow; [`docs/implementation_plan.md`](docs/implementation_plan.md) the plan it was built to.

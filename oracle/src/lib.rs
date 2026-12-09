@@ -11,9 +11,10 @@ use lee::{AccountId, program::Program};
 use participation_core::{
     MerkleIndex, MerkleNode, MerklePath, Message, Period, PeriodState, Revision, VoucherCm,
     actors::{period_actor, period_seed},
-    decode,
+    closed_by, decode,
     merkle::MerkleTree,
     oracle::{Publication, publication_message},
+    predecessor,
 };
 use wallet::{AccountIdentity, WalletCore};
 
@@ -103,6 +104,9 @@ pub fn next_revision(state: Option<&PeriodState>, publishing: Publishing) -> Res
         (None, Publishing::First) => Ok(0),
         (None, Publishing::Fix) => bail!("the period has no root to fix"),
         (Some(_), Publishing::First) => bail!("the period already has a root; fix it instead"),
+        (Some(state), Publishing::Fix) if state.closed => {
+            bail!("the period is closed: its claims are over")
+        }
         (Some(state), Publishing::Fix) => state
             .revision
             .checked_add(1)
@@ -137,16 +141,35 @@ pub async fn publish(
 ) -> Result<(HashType, Revision)> {
     let state = period_state(wallet, program, period).await?;
     let revision = next_revision(state.as_ref(), publishing)?;
-    let message = publication(key, program, period, revision, tree);
-    let period_mention = AccountIdentity::PublicPda {
-        program,
-        seed: period_seed(period),
+    // Periods are published in order: the program refuses otherwise, so say why first.
+    let mut touched = vec![period];
+    if revision == 0 {
+        if let Some(previous) = predecessor(period) {
+            ensure!(
+                period_state(wallet, program, previous).await?.is_some(),
+                "period {previous} must be published before period {period}"
+            );
+            touched.push(previous);
+        }
+        touched.extend(closed_by(period));
     }
-    .select_program_actor_state(program)
-    .without_authorization();
+    let message = publication(key, program, period, revision, tree);
+    // The period's actor, and on a first publication its predecessor's and the closed period's,
+    // which it messages: each always carrying its PDA evidence.
+    let mentions = touched
+        .into_iter()
+        .map(|touched_period| {
+            AccountIdentity::PublicPda {
+                program,
+                seed: period_seed(touched_period),
+            }
+            .select_program_actor_state(program)
+            .without_authorization()
+        })
+        .collect();
     let hash = wallet
         .send_pub_tx_paid_by(
-            vec![period_mention],
+            mentions,
             0,
             Program::serialize_message(message)?,
             Some(payer),
@@ -212,6 +235,7 @@ mod tests {
             revision: 4,
             root: [1; 32],
             leaf_count: 2,
+            closed: false,
         };
         assert_eq!(next_revision(None, Publishing::First).unwrap(), 0);
         assert_eq!(next_revision(Some(&state), Publishing::Fix).unwrap(), 5);
@@ -222,6 +246,11 @@ mod tests {
             ..state
         };
         assert!(next_revision(Some(&last), Publishing::Fix).is_err());
+        let closed = PeriodState {
+            closed: true,
+            ..state
+        };
+        assert!(next_revision(Some(&closed), Publishing::Fix).is_err());
     }
 
     #[test]

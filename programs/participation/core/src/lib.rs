@@ -12,6 +12,13 @@ pub mod poseidon2;
 pub mod voucher;
 
 pub const MAX_CLAIM_VOUCHERS: usize = 16;
+/// The periods a period's vouchers can be claimed in: period k's during k + 1 and k + 2.
+///
+/// Periods are published after they end, so k's claims open when k is published and close when
+/// k + `CLAIM_PERIODS` - 1 is.
+pub const CLAIM_PERIODS: Period = 3;
+/// The first period: the only one published without its predecessor.
+pub const FIRST_PERIOD: Period = 0;
 
 pub type Period = u32;
 pub type Points = u32;
@@ -67,6 +74,11 @@ pub enum Message {
     },
     /// Period → nullifier.
     Spend { period: Period },
+    /// Period → its predecessor, on its first publication: refused unless the predecessor is
+    /// published, so periods are published in order.
+    ConfirmPublished { period: Period },
+    /// Period → the period whose claims its first publication closes.
+    Close { period: Period },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -75,6 +87,8 @@ pub struct PeriodState {
     pub revision: Revision,
     pub root: MerkleNode,
     pub leaf_count: MerkleIndex,
+    /// Set when the period `CLAIM_PERIODS` - 1 later is first published: no more claims or fixes.
+    pub closed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -96,6 +110,21 @@ pub fn decode<T: BorshDeserialize>(state: &[u8]) -> Option<T> {
 #[must_use]
 pub fn encode<T: BorshSerialize>(value: &T) -> Vec<u8> {
     borsh::to_vec(value).expect("borsh serialization is infallible")
+}
+
+/// The period before `period`, which must be published first; `None` for the first period.
+#[must_use]
+pub fn predecessor(period: Period) -> Option<Period> {
+    (period > FIRST_PERIOD).then(|| period.saturating_sub(1))
+}
+
+/// The period whose claims `period`'s first publication closes, if any.
+#[must_use]
+pub fn closed_by(period: Period) -> Option<Period> {
+    let back = CLAIM_PERIODS.saturating_sub(1);
+    period
+        .checked_sub(FIRST_PERIOD.saturating_add(back))
+        .map(|offset| offset.saturating_add(FIRST_PERIOD))
 }
 
 #[must_use]
@@ -190,6 +219,14 @@ mod tests {
                 Message::Spend { period: 3 },
                 layout(3, &[&3_u32.to_le_bytes()]),
             ),
+            (
+                Message::ConfirmPublished { period: 3 },
+                layout(4, &[&3_u32.to_le_bytes()]),
+            ),
+            (
+                Message::Close { period: 3 },
+                layout(5, &[&3_u32.to_le_bytes()]),
+            ),
         ];
         for (message, expected) in cases {
             assert_eq!(encode(&message), expected, "{message:?}");
@@ -218,5 +255,16 @@ mod tests {
     #[should_panic(expected = "actor state must decode exactly")]
     fn corrupted_state_is_refused() {
         let _state: Option<PeriodState> = decode(&[1, 2, 3]);
+    }
+
+    #[test]
+    fn periods_follow_their_predecessor_and_close_the_one_two_back() {
+        assert_eq!(predecessor(FIRST_PERIOD), None);
+        assert_eq!(predecessor(1), Some(0));
+        assert_eq!(predecessor(7), Some(6));
+        assert_eq!(closed_by(0), None);
+        assert_eq!(closed_by(1), None);
+        assert_eq!(closed_by(2), Some(0));
+        assert_eq!(closed_by(7), Some(5));
     }
 }

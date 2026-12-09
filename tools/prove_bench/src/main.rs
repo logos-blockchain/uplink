@@ -38,7 +38,8 @@ use participation_core::{
     voucher::{nullifier, voucher_commitment},
 };
 
-const PERIOD: Period = 3;
+// The first period: published without a predecessor.
+const PERIOD: Period = 0;
 const TREE_LEAVES: MerkleIndex = 1 << 20;
 
 const fn guest() -> Program {
