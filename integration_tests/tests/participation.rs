@@ -137,7 +137,13 @@ async fn claims_span_periods_and_batches() -> Result<()> {
         openings(&first_tree, &first, 0..70),
     )
     .await?;
-    assert_eq!((report.claimed, report.batches), (70, 2));
+    assert_eq!(
+        (report.claimed, report.batches),
+        (
+            70,
+            70_usize.div_ceil(participation_core::MAX_CLAIM_VOUCHERS)
+        )
+    );
     claim_into(
         &mut ctx,
         program,
@@ -357,7 +363,7 @@ async fn nothing_private_reaches_the_chain() -> Result<()> {
         needles.push(("secret".into(), opening.secret.0.to_vec()));
         needles.push((
             "commitment".into(),
-            voucher_commitment(&opening.secret).0.to_vec(),
+            voucher_commitment(&opening.secret).unwrap().0.to_vec(),
         ));
         for sibling in &opening.path.siblings {
             needles.push(("path node".into(), sibling.to_vec()));

@@ -8,9 +8,10 @@ use borsh::{BorshDeserialize, BorshSerialize};
 pub mod actors;
 pub mod merkle;
 pub mod oracle;
+pub mod poseidon2;
 pub mod voucher;
 
-pub const MAX_CLAIM_VOUCHERS: usize = 64;
+pub const MAX_CLAIM_VOUCHERS: usize = 16;
 
 pub type Period = u32;
 pub type Points = u32;

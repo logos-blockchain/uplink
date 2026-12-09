@@ -41,13 +41,21 @@ pub fn deliver_authorized(receiver: Actor, pre_state: &[u8], message: &Message) 
     }
 }
 
+/// A canonical secret: its top byte is clear, so it is below the field modulus.
 pub fn secret(i: u8) -> VoucherSecret {
-    VoucherSecret([i; 32])
+    let mut bytes = [i; 32];
+    bytes[31] = 0;
+    VoucherSecret(bytes)
 }
 
 /// A period's tree over the vouchers of `secrets`, in order.
 pub fn tree(secrets: &[VoucherSecret]) -> MerkleTree {
-    MerkleTree::build(&secrets.iter().map(voucher_commitment).collect::<Vec<_>>())
+    MerkleTree::build(
+        &secrets
+            .iter()
+            .map(|secret| voucher_commitment(secret).unwrap())
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// The openings of the vouchers at `indices` in `tree`, whose secrets are `secrets`.

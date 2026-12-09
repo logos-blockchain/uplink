@@ -12,3 +12,16 @@ lee_core.workspace = true
 borsh.workspace = true
 ed25519-dalek.workspace = true
 risc0-zkvm.workspace = true
+
+# Accelerated field multiplication in the guest; `ark-ff` in its place on the host.
+[target.'cfg(all(target_os = "zkvm", target_arch = "riscv32"))'.dependencies]
+risc0-bigint2 = { workspace = true }
+
+[target.'cfg(not(all(target_os = "zkvm", target_arch = "riscv32")))'.dependencies]
+ark-bn254.workspace = true
+ark-ff.workspace = true
+
+[dev-dependencies]
+jf-poseidon2.workspace = true
+logos-blockchain-core.workspace = true
+logos-blockchain-poseidon2.workspace = true

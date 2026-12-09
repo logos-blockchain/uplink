@@ -57,6 +57,7 @@ pub fn secrets(first: u32, count: u32) -> Vec<VoucherSecret> {
         .map(|i| {
             let mut bytes = [0xab; 32];
             bytes[..4].copy_from_slice(&i.to_le_bytes());
+            bytes[31] = 0;
             VoucherSecret(bytes)
         })
         .collect()
@@ -69,7 +70,10 @@ pub fn tree(secrets: &[VoucherSecret]) -> MerkleTree {
 
 #[must_use]
 pub fn commitments(secrets: &[VoucherSecret]) -> Vec<VoucherCm> {
-    secrets.iter().map(voucher_commitment).collect()
+    secrets
+        .iter()
+        .map(|secret| voucher_commitment(secret).unwrap())
+        .collect()
 }
 
 /// The openings of `secrets[indices]` under `tree`.

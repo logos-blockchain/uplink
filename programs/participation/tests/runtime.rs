@@ -268,12 +268,20 @@ fn a_resent_first_publication_is_refused_after_a_fix() {
 
 // ── Claims ──
 
+/// A canonical secret: its top byte is clear, so it is below the field modulus.
 const fn secret(i: u8) -> VoucherSecret {
-    VoucherSecret([i; 32])
+    let mut bytes = [i; 32];
+    bytes[31] = 0;
+    VoucherSecret(bytes)
 }
 
 fn tree(secrets: &[VoucherSecret]) -> MerkleTree {
-    MerkleTree::build(&secrets.iter().map(voucher_commitment).collect::<Vec<_>>())
+    MerkleTree::build(
+        &secrets
+            .iter()
+            .map(|secret| voucher_commitment(secret).unwrap())
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// A distinct, fresh private account per claim.

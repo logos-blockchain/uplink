@@ -249,7 +249,12 @@ mod tests {
                 VoucherSecret(bytes)
             })
             .collect();
-        let tree = MerkleTree::build(&secrets.iter().map(voucher_commitment).collect::<Vec<_>>());
+        let tree = MerkleTree::build(
+            &secrets
+                .iter()
+                .map(|secret| voucher_commitment(secret).unwrap())
+                .collect::<Vec<_>>(),
+        );
         let openings = (0..count)
             .zip(&secrets)
             .map(|(index, secret)| Opening {
@@ -301,7 +306,12 @@ mod tests {
         let mut setup = setup(150, "limit");
         let mut fake = fake(&setup.tree);
         let report = run(&mut fake, &mut setup).await.unwrap();
-        assert_eq!(fake.submitted, vec![64, 64, 22]);
+        let expected: Vec<usize> = setup
+            .openings
+            .chunks(MAX_CLAIM_VOUCHERS)
+            .map(<[Opening]>::len)
+            .collect();
+        assert_eq!(fake.submitted, expected);
         assert_eq!(report.claimed, 150);
     }
 

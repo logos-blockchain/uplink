@@ -22,7 +22,8 @@ use lee_core::{
     to_frame,
 };
 use participation_core::{
-    MAX_CLAIM_VOUCHERS, MerkleIndex, Message, Nullifier, Opening, PeriodState, VoucherSecret,
+    MAX_CLAIM_VOUCHERS, MerkleIndex, Message, Nullifier, Opening, PeriodState, VoucherCm,
+    VoucherSecret,
     actors::{nullifier_actor, period_actor},
     encode,
     merkle::MerkleTree,
@@ -40,13 +41,31 @@ const CLAIM_SHARE_OF_BUDGET: u64 = 4;
 /// 2^20 leaves: about a million blocks in one period.
 const TREE_LEAVES: u32 = 1 << 20;
 const PERIOD: u32 = 3;
+/// CPU proving time per proved cycle, measured by proving a one-voucher claim for real
+/// (`tools/prove_bench`) on an i7-1270P: 652 s for about 2.36M proved cycles. LEZ's own benchmark
+/// gives about 50 µs on an Apple M5 Pro; scale by the machine that will prove.
+const PROVE_MICROS_PER_CYCLE: u64 = 276;
+
+/// One delivery's cost: the user cycles, and what proving pays for (each segment rounded up to its
+/// power of two).
+struct Cost {
+    user: u64,
+    segments: usize,
+    proved: u64,
+}
+
+impl Cost {
+    const fn prove_seconds(&self) -> u64 {
+        self.proved * PROVE_MICROS_PER_CYCLE / 1_000_000
+    }
+}
 
 fn program_id() -> AccountId {
     AccountId::from_builtin_program(participation_methods::participation().id())
 }
 
-/// The guest's user cycles for one delivery; panics if it doesn't halt successfully.
-fn cycles(input: &ReceiveInput) -> u64 {
+/// The guest's cost for one delivery; panics if it doesn't halt successfully.
+fn run(input: &ReceiveInput) -> Cost {
     let env = ExecutorEnv::builder()
         .write_slice(&to_frame(&borsh::to_vec(input).unwrap()))
         .build()
@@ -59,7 +78,19 @@ fn cycles(input: &ReceiveInput) -> u64 {
         ExitCode::Halted(0),
         "the delivery must succeed"
     );
-    session.cycles()
+    Cost {
+        user: session.cycles(),
+        segments: session.segments.len(),
+        proved: session
+            .segments
+            .iter()
+            .map(|segment| 1_u64 << segment.po2)
+            .sum(),
+    }
+}
+
+fn cycles(input: &ReceiveInput) -> u64 {
+    run(input).user
 }
 
 fn deliver(
@@ -82,7 +113,11 @@ fn deliver(
     }
 }
 
+/// A 2^20-leaf tree whose leaves at multiples of `TREE_LEAVES / MAX_CLAIM_VOUCHERS` are real
+/// vouchers, the ones the claims open; the rest are filler, so the host needn't compute a million
+/// Poseidon2 commitments. Paths are as deep as in a full tree.
 fn big_tree() -> (Vec<VoucherSecret>, MerkleTree) {
+    let spacing = TREE_LEAVES / MerkleIndex::try_from(MAX_CLAIM_VOUCHERS).unwrap();
     let secrets: Vec<VoucherSecret> = (0..TREE_LEAVES)
         .map(|i| {
             let mut bytes = [0; 32];
@@ -90,11 +125,20 @@ fn big_tree() -> (Vec<VoucherSecret>, MerkleTree) {
             VoucherSecret(bytes)
         })
         .collect();
-    let tree = MerkleTree::build(&secrets.iter().map(voucher_commitment).collect::<Vec<_>>());
-    (secrets, tree)
+    let cms: Vec<VoucherCm> = (0..TREE_LEAVES)
+        .zip(&secrets)
+        .map(|(i, secret)| {
+            if i % spacing == 0 {
+                voucher_commitment(secret).unwrap()
+            } else {
+                VoucherCm(secret.0)
+            }
+        })
+        .collect();
+    (secrets, MerkleTree::build(&cms))
 }
 
-fn prove_claim_cycles(secrets: &[VoucherSecret], tree: &MerkleTree, count: usize) -> u64 {
+fn prove_claim_cost(secrets: &[VoucherSecret], tree: &MerkleTree, count: usize) -> Cost {
     let step = TREE_LEAVES / u32::try_from(count).unwrap();
     let openings: Vec<Opening> = (0..count)
         .map(|i| {
@@ -111,7 +155,7 @@ fn prove_claim_cycles(secrets: &[VoucherSecret], tree: &MerkleTree, count: usize
         leaf_count: tree.leaf_count(),
         openings,
     };
-    cycles(&deliver(
+    run(&deliver(
         Actor::new(AccountId::new([4; 32]), program_id()),
         None,
         true,
@@ -150,15 +194,21 @@ fn a_full_claim_fits_the_budget_with_margin() {
     let (secrets, tree) = big_tree();
     let limit = CYCLE_BUDGET / CLAIM_SHARE_OF_BUDGET;
 
-    for count in [1, 8, 32, MAX_CLAIM_VOUCHERS] {
-        let private = prove_claim_cycles(&secrets, &tree, count);
+    for count in [1, 4, 8, MAX_CLAIM_VOUCHERS] {
+        let private = prove_claim_cost(&secrets, &tree, count);
         let public = period_claim_cycles(count, tree.root());
         println!(
-            "ProveClaim {count:>2} vouchers: {private:>10} cycles; period Claim: {public:>10} cycles"
+            "ProveClaim {count:>2} vouchers: {:>10} user cycles, {:>2} segments, {:>10} proved \
+             cycles, about {:>4} s to prove on the i7-1270P; period Claim: {public:>8} cycles",
+            private.user,
+            private.segments,
+            private.proved,
+            private.prove_seconds()
         );
         assert!(
-            private < limit,
-            "{count} openings take {private} cycles, over {limit}"
+            private.user < limit,
+            "{count} openings take {} cycles, over {limit}",
+            private.user
         );
         assert!(
             public < limit,
@@ -208,4 +258,46 @@ fn a_publication_fits_the_budget() {
     ));
     println!("Publish: {publish} cycles");
     assert!(publish < CYCLE_BUDGET / CLAIM_SHARE_OF_BUDGET);
+}
+
+// One voucher on a 20-level path, its root folded from the path itself: the guest does the same
+// work as against a full 2^20-leaf tree, without building one on the host.
+#[test]
+fn one_voucher() {
+    let secret = VoucherSecret([5; 32]);
+    let cm = voucher_commitment(&secret).unwrap();
+    let siblings: Vec<[u8; 32]> = (0..20_u8).map(|level| [level; 32]).collect();
+    let index = 0x5_5555;
+    let mut root = participation_core::merkle::leaf_hash(&cm);
+    for (level, sibling) in siblings.iter().enumerate() {
+        root = if (index >> level) & 1 == 0 {
+            participation_core::merkle::node_hash(&root, sibling)
+        } else {
+            participation_core::merkle::node_hash(sibling, &root)
+        };
+    }
+    let message = Message::ProveClaim {
+        period: PERIOD,
+        root,
+        leaf_count: TREE_LEAVES,
+        openings: vec![Opening {
+            secret,
+            path: participation_core::MerklePath { index, siblings },
+        }],
+    };
+    let cost = run(&deliver(
+        Actor::new(AccountId::new([4; 32]), program_id()),
+        None,
+        true,
+        Vec::new(),
+        &message,
+    ));
+    println!(
+        "ProveClaim, 1 voucher: {} user cycles, {} segments, {} proved cycles, about {} s to \
+         prove on the i7-1270P",
+        cost.user,
+        cost.segments,
+        cost.proved,
+        cost.prove_seconds()
+    );
 }

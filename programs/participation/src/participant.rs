@@ -35,7 +35,9 @@ pub fn prove_claim(
 
     let mut nullifiers = BTreeSet::new();
     for opening in openings {
-        let cm = voucher_commitment(&opening.secret);
+        let Some(cm) = voucher_commitment(&opening.secret) else {
+            panic!("a voucher secret is not a canonical field element")
+        };
         assert!(
             merkle::verify(&root, leaf_count, &cm, &opening.path),
             "voucher is not in period {period}"
@@ -165,18 +167,29 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a claim opens 1 to 64 vouchers")]
+    #[should_panic(expected = "a voucher secret is not a canonical field element")]
+    fn a_non_canonical_secret_fails() {
+        let secrets = secrets();
+        let tree = tree(&secrets);
+        let mut forged = openings(&tree, &secrets, &[0]);
+        forged[0].secret = VoucherSecret([0xff; 32]);
+        let _response = prove(&tree, forged, &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a claim opens 1 to 16 vouchers")]
     fn a_claim_with_no_openings_fails() {
         let tree = tree(&secrets());
         let _response = prove(&tree, Vec::new(), &[]);
     }
 
     #[test]
-    #[should_panic(expected = "a claim opens 1 to 64 vouchers")]
+    #[should_panic(expected = "a claim opens 1 to 16 vouchers")]
     fn a_claim_past_the_limit_fails() {
-        let secrets: Vec<VoucherSecret> = (0..=64).map(secret).collect();
+        let count = u8::try_from(MAX_CLAIM_VOUCHERS).unwrap() + 1;
+        let secrets: Vec<VoucherSecret> = (0..count).map(secret).collect();
         let tree = tree(&secrets);
-        let indices: Vec<MerkleIndex> = (0..=64).collect();
+        let indices: Vec<MerkleIndex> = (0..MerkleIndex::from(count)).collect();
         let _response = prove(&tree, openings(&tree, &secrets, &indices), &[]);
     }
 

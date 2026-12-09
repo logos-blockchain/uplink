@@ -8104,9 +8104,15 @@ dependencies = [
 name = "participation_core"
 version = "0.1.0"
 dependencies = [
+ "ark-bn254",
+ "ark-ff",
  "borsh",
  "ed25519-dalek 2.2.0",
+ "jf-poseidon2",
  "lee_core",
+ "logos-blockchain-core",
+ "logos-blockchain-poseidon2",
+ "risc0-bigint2",
  "risc0-zkvm",
 ]
 
@@ -8770,6 +8776,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "prove_bench"
+version = "0.1.0"
+dependencies = [
+ "borsh",
+ "ed25519-dalek 2.2.0",
+ "lee",
+ "lee_core",
+ "participation_core",
+ "participation_methods",
+]
+
+[[package]]
 name = "psm"
 version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9233,6 +9251,16 @@ name = "ringbuffer"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3df6368f71f205ff9c33c076d170dd56ebf68e8161c733c0caa07a7a5509ed53"
+
+[[package]]
+name = "risc0-bigint2"
+version = "1.4.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43d497a20f29fafe5c188025761a05a62b3903a6b62e2f3fa20d77d0ab387ad0"
+dependencies = [
+ "include_bytes_aligned",
+ "stability",
+]
 
 [[package]]
 name = "risc0-binfmt"
