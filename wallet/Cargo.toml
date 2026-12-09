@@ -10,9 +10,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 borsh.workspace = true
-common.workspace = true
 lee.workspace = true
-lee_core.workspace = true
 participation_core.workspace = true
 participation_methods.workspace = true
 rand.workspace = true

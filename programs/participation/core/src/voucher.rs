@@ -49,11 +49,9 @@ mod tests {
     ];
 
     /// The BN254 scalar modulus, little-endian.
-    const MODULUS: [u8; 32] = [
-        0x01, 0x00, 0x00, 0xf0, 0x93, 0xf5, 0xe1, 0x43, 0x91, 0x70, 0xb9, 0x79, 0x48, 0xe8, 0x33,
-        0x28, 0x5d, 0x58, 0x81, 0x81, 0xb6, 0x45, 0x50, 0xb8, 0x29, 0xa0, 0x31, 0xe1, 0x72, 0x4e,
-        0x64, 0x30,
-    ];
+    fn modulus() -> [u8; 32] {
+        poseidon2::MODULUS.to_le_bytes()
+    }
 
     fn field_element(bytes: &[u8; 32]) -> Option<Fr> {
         let (limbs, _) = bytes.as_chunks::<8>();
@@ -74,7 +72,7 @@ mod tests {
             VoucherSecret([1; 32]),
             SECRET,
             VoucherSecret({
-                let mut below = MODULUS;
+                let mut below = modulus();
                 below[0] = 0;
                 below
             }),
@@ -99,9 +97,9 @@ mod tests {
 
     #[test]
     fn a_secret_at_or_above_the_modulus_is_refused() {
-        assert_eq!(voucher_commitment(&VoucherSecret(MODULUS)), None);
+        assert_eq!(voucher_commitment(&VoucherSecret(modulus())), None);
         assert_eq!(voucher_commitment(&VoucherSecret([0xff; 32])), None);
-        let mut x_plus_p = MODULUS;
+        let mut x_plus_p = modulus();
         x_plus_p[0] = 6;
         assert_eq!(voucher_commitment(&VoucherSecret(x_plus_p)), None);
     }

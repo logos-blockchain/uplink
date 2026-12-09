@@ -63,6 +63,10 @@ pub enum Message {
     Claim { period: Period, root: MerkleNode, leaf_count: MerkleIndex, nullifiers: Vec<Nullifier> },
     // period → nullifier
     Spend { period: Period },
+    // period → its predecessor, on a first publication: refused unless the predecessor is published
+    ConfirmPublished { period: Period },
+    // period → the period its first publication closes
+    Close { period: Period },
 }
 ```
 
@@ -70,14 +74,18 @@ pub enum Message {
 
 ```rust
 pub const ORACLE_PUBLIC_KEY: [u8; 32] = [/* fixed Ed25519 key */];
-pub const MAX_CLAIM_VOUCHERS: usize = 64;
+pub const MAX_CLAIM_VOUCHERS: usize = 16;
+/// Period k's vouchers can be claimed during k + 1 and k + 2: until k + 2 is published.
+pub const CLAIM_PERIODS: Period = 3;
+/// The only period published without its predecessor.
+pub const FIRST_PERIOD: Period = 0;
 
 const PUBLICATION_DOMAIN: &[u8] = b"Participation/Publication/v1\0";
 
 const PERIOD_DOMAIN: &[u8] = b"Participation/Period/v1\0";
 const NULLIFIER_SEED_DOMAIN: &[u8] = b"Participation/Nullifier/v1\0";
 const NF_DOMAIN: &[u8] = b"LEZ/Participation/nf/v1\0";
-const TOY_VOUCHER_DOMAIN: &[u8] = b"Participation/ToyVoucher/v1\0";
+const REWARD_VOUCHER_TAG: &[u8] = b"REWARD_VOUCHER";
 
 pub fn period_seed(period: Period) -> PdaSeed {
     PdaSeed::new(sha256(&[PERIOD_DOMAIN, &period.to_le_bytes()].concat()))
@@ -93,17 +101,29 @@ pub fn nullifier_actor(program: AccountId, nf: &Nullifier) -> Actor {
     Actor::new(AccountId::for_public_pda(&program, &nullifier_seed(nf)), program)
 }
 
-/// Toy: SHA256(tag ‖ secret). Real: Poseidon2(REWARD_VOUCHER, secret), and it must first reject a
-/// secret that isn't a canonical BN254 field element (bytes, little-endian, ≥ the modulus): `x` and
-/// `x + p` open the same commitment but give different nullifiers.
-pub fn voucher_commitment(secret: &VoucherSecret) -> VoucherCm {
-    VoucherCm(sha256(&[TOY_VOUCHER_DOMAIN, &secret.0].concat()))
+/// Bedrock's opening, `Poseidon2(REWARD_VOUCHER, secret)` over BN254 (`VoucherCm::from_secret`).
+/// `None` for a secret that isn't a canonical field element: `x` and `x + p` would open the same
+/// commitment under different nullifiers.
+pub fn voucher_commitment(secret: &VoucherSecret) -> Option<VoucherCm> {
+    let secret = Element::from_le_bytes(&secret.0)?;
+    let tag = Element::from_le_bytes(/* REWARD_VOUCHER_TAG, zero-padded */).expect("below the modulus");
+    Some(VoucherCm(poseidon2::compress(tag, secret).to_le_bytes()))
 }
 
+/// SHA-256 of the secret, domain-separated from Bedrock's own voucher nullifier.
 pub fn nullifier(secret: &VoucherSecret) -> Nullifier {
     Nullifier(sha256(&[NF_DOMAIN, &secret.0].concat()))
 }
+
+/// The period before `period`; `None` for `FIRST_PERIOD`.
+pub fn predecessor(period: Period) -> Option<Period>;
+/// The period `period`'s first publication closes: `period - (CLAIM_PERIODS - 1)`, if any.
+pub fn closed_by(period: Period) -> Option<Period>;
 ```
+
+### Poseidon2
+
+`poseidon2::compress(a, b)` is Bedrock's `Poseidon2Bn254Hasher::compress`: the state `[a, b, 0]` through `jf-poseidon2`'s permutation for state size 3 (8 full rounds, 56 partial, the same constants and mixing), its first element. Field elements are 8 little-endian `u32` words in ordinary form (`Element`). Constants are generated from `jf-poseidon2` at compile time. In the guest, multiplication is RISC Zero's `modmul_256`; addition is in software. On the host, multiplication goes through `ark-ff`. Tests compare the constants with `jf-poseidon2`'s and `compress` with Bedrock's.
 
 ### Oracle signature
 
@@ -161,7 +181,7 @@ impl MerkleTree {
 
 ```rust
 #[derive(BorshSerialize, BorshDeserialize)]
-pub struct PeriodState { pub period: Period, pub revision: Revision, pub root: MerkleNode, pub leaf_count: MerkleIndex }
+pub struct PeriodState { pub period: Period, pub revision: Revision, pub root: MerkleNode, pub leaf_count: MerkleIndex, pub closed: bool }
 
 #[derive(BorshSerialize, BorshDeserialize)]
 pub struct Spent { pub period: Period }
@@ -186,6 +206,8 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
         Message::Publish { period, root, leaf_count, signature } => period::publish(input, period, root, leaf_count, &signature),
         Message::Claim { period, root, leaf_count, nullifiers } => period::claim(input, period, root, leaf_count, nullifiers),
         Message::Spend { period } => nullifier::spend(input, period),
+        Message::ConfirmPublished { period } => period::confirm_published(input, period),
+        Message::Close { period } => period::close(input, period),
         Message::ProveClaim { period, root, leaf_count, openings } => participant::prove_claim(input, period, root, leaf_count, openings),
     }
 }
@@ -207,27 +229,128 @@ A closed period refuses `Claim` and fixes. So period k's vouchers can be claimed
 
 ```rust
 // period.rs
+use lee_core::program::{ReceiveInput, Response, SyncMessage};
+use participation_core::{
+    MerkleIndex, MerkleNode, Message, Nullifier, Period, PeriodState, Signature,
+    actors::{nullifier_actor, nullifier_seed, period_actor, period_seed},
+    closed_by, decode, encode,
+    oracle::{Publication, verify_publication},
+    predecessor,
+};
+
 fn assert_receiver(input: &ReceiveInput, period: Period) {
     let program = input.receiver.program_account_id;
-    assert_eq!(input.receiver, period_actor(program, period), "not this period's actor");
+    assert_eq!(
+        input.receiver,
+        period_actor(program, period),
+        "not period {period}'s actor"
+    );
 }
 
-pub fn publish(input: &ReceiveInput, period: Period, root: MerkleNode, leaf_count: MerkleIndex,
-               signature: &Signature) -> Response {
+/// A message to another period's actor, reached with its seed.
+fn to_period(
+    program: lee_core::account::AccountId,
+    period: Period,
+    message: &Message,
+) -> SyncMessage {
+    SyncMessage::new(period_actor(program, period), message).with_pda_seeds([period_seed(period)])
+}
+
+/// Stores the period's first root, or replaces it: the revision follows from the state, and the
+/// oracle's signature must be for it. A first publication requires its predecessor's, so periods
+/// are published in order, and closes the claims of the period `CLAIM_PERIODS` - 1 back. A closed
+/// period can't be fixed.
+pub fn publish(
+    input: &ReceiveInput,
+    period: Period,
+    root: MerkleNode,
+    leaf_count: MerkleIndex,
+    signature: &Signature,
+) -> Response {
     assert_receiver(input, period);
     assert!(leaf_count > 0, "a period has at least one voucher");
 
     let revision = decode::<PeriodState>(&input.pre_state).map_or(0, |state| {
-        state.revision.checked_add(1).unwrap_or_else(|| panic!("period {period} has no revisions left"))
+        assert!(
+            !state.closed,
+            "period {period} is closed: its claims are over"
+        );
+        state
+            .revision
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("period {period} has no revisions left"))
     });
 
-    let program = input.receiver.program_account_id;
-    let publication = Publication { program, period, revision, root, leaf_count };
-    assert!(verify_publication(&publication, signature), "not signed by the oracle key for revision {revision}");
+    let publication = Publication {
+        program: input.receiver.program_account_id,
+        period,
+        revision,
+        root,
+        leaf_count,
+    };
+    assert!(
+        verify_publication(&publication, signature),
+        "not signed by the oracle key for revision {revision}"
+    );
 
-    Response::set_state(encode(&PeriodState { period, revision, root, leaf_count }))
+    let mut response = Response::set_state(encode(&PeriodState {
+        period,
+        revision,
+        root,
+        leaf_count,
+        closed: false,
+    }));
+    if revision == 0 {
+        let program = input.receiver.program_account_id;
+        if let Some(previous) = predecessor(period) {
+            response = response.send(to_period(
+                program,
+                previous,
+                &Message::ConfirmPublished { period: previous },
+            ));
+        }
+        if let Some(closed) = closed_by(period) {
+            response = response.send(to_period(
+                program,
+                closed,
+                &Message::Close { period: closed },
+            ));
+        }
+    }
+    response
 }
 
+/// Refuses unless this period is published: its successor's first publication asks.
+pub fn confirm_published(input: &ReceiveInput, period: Period) -> Response {
+    assert_receiver(input, period);
+    assert!(
+        input.from_own_program(),
+        "only a period actor asks for its predecessor"
+    );
+    assert!(
+        decode::<PeriodState>(&input.pre_state).is_some(),
+        "period {period} is not published: periods are published in order"
+    );
+    Response::keep_state()
+}
+
+/// Closes this period's claims: a later period's first publication sends it.
+pub fn close(input: &ReceiveInput, period: Period) -> Response {
+    assert_receiver(input, period);
+    assert!(
+        input.from_own_program(),
+        "only a period actor closes a period"
+    );
+    let state: PeriodState =
+        decode(&input.pre_state).unwrap_or_else(|| panic!("period {period} is not published"));
+    Response::set_state(encode(&PeriodState {
+        closed: true,
+        ..state
+    }))
+}
+
+/// Accepts a claim from the program's participant: checks the root is current, then spends each
+/// nullifier, reaching its new PDA with its seed.
 pub fn claim(
     input: &ReceiveInput,
     period: Period,
@@ -236,18 +359,28 @@ pub fn claim(
     nullifiers: Vec<Nullifier>,
 ) -> Response {
     assert_receiver(input, period);
-    assert!(input.from_own_program(), "claims come from the program's participant actor");
-    let state: PeriodState = decode(&input.pre_state)
-        .unwrap_or_else(|| panic!("period {period} is not published"));
-    assert_eq!((root, leaf_count), (state.root, state.leaf_count), "the claim names a superseded root");
+    assert!(
+        input.from_own_program(),
+        "claims come from the program's participant actor"
+    );
+    let state: PeriodState =
+        decode(&input.pre_state).unwrap_or_else(|| panic!("period {period} is not published"));
+    assert!(!state.closed, "period {period}'s claims have closed");
+    assert_eq!(
+        (root, leaf_count),
+        (state.root, state.leaf_count),
+        "the claim names a superseded root"
+    );
 
     let program = input.receiver.program_account_id;
-    nullifiers.iter().fold(Response::keep_state(), |response, nf| {
-        response.send(
-            SyncMessage::new(nullifier_actor(program, nf), &Message::Spend { period })
-                .with_pda_seeds([nullifier_seed(nf)]),
-        )
-    })
+    nullifiers
+        .into_iter()
+        .fold(Response::keep_state(), |response, nf| {
+            response.send(
+                SyncMessage::new(nullifier_actor(program, &nf), &Message::Spend { period })
+                    .with_pda_seeds([nullifier_seed(&nf)]),
+            )
+        })
 }
 ```
 
@@ -261,9 +394,20 @@ pub fn claim(
 
 ```rust
 // nullifier.rs
+use lee_core::program::{ReceiveInput, Response};
+use participation_core::{Period, Spent, encode};
+
 pub fn spend(input: &ReceiveInput, period: Period) -> Response {
-    assert!(input.from_own_program(), "only a period actor spends a nullifier");
-    assert!(input.pre_state.is_empty(), "voucher already claimed: {}", hex(&input.receiver));
+    assert!(
+        input.from_own_program(),
+        "only a period actor spends a nullifier"
+    );
+    // Not `write_once`: it accepts identical data, which would let a voucher be claimed again.
+    assert!(
+        input.pre_state.is_empty(),
+        "voucher already claimed: {}",
+        input.receiver.account_id
+    );
     Response::set_state(encode(&Spent { period }))
 }
 ```
@@ -282,36 +426,65 @@ It doesn't use `write_once`: that accepts a second write of identical data, whic
 
 ```rust
 // participant.rs
+use std::collections::BTreeSet;
+
+use lee_core::program::{ReceiveInput, Response, SyncMessage};
+use participation_core::{
+    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Message, Opening, ParticipationState, Period,
+    Points,
+    actors::period_actor,
+    decode, encode, merkle,
+    voucher::{nullifier, voucher_commitment},
+};
+
+/// Opens each voucher against the period's root and adds a point per voucher, then sends the
+/// period actor the nullifiers alone.
 pub fn prove_claim(
     input: &ReceiveInput,
     period: Period,
     root: MerkleNode,
     leaf_count: MerkleIndex,
-    openings: Vec<Opening>,
+    openings: &[Opening],
 ) -> Response {
     assert!(input.from.is_none(), "a claim is only called directly");
-    assert!(input.is_authorized(), "the participant account's owner must authorize the claim");
+    assert!(
+        input.is_authorized(),
+        "the participant account's owner must authorize the claim"
+    );
     assert!(
         (1..=MAX_CLAIM_VOUCHERS).contains(&openings.len()),
         "a claim opens 1 to {MAX_CLAIM_VOUCHERS} vouchers"
     );
 
     let mut nullifiers = BTreeSet::new();
-    for opening in &openings {
-        let cm = voucher_commitment(&opening.secret);
-        assert!(merkle::verify(&root, leaf_count, &cm, &opening.path), "voucher is not in period {period}");
-        assert!(nullifiers.insert(nullifier(&opening.secret)), "a voucher is opened twice");
+    for opening in openings {
+        let Some(cm) = voucher_commitment(&opening.secret) else {
+            panic!("a voucher secret is not a canonical field element")
+        };
+        assert!(
+            merkle::verify(&root, leaf_count, &cm, &opening.path),
+            "voucher is not in period {period}"
+        );
+        assert!(
+            nullifiers.insert(nullifier(&opening.secret)),
+            "a voucher is opened twice"
+        );
     }
 
     let mut state: ParticipationState = decode(&input.pre_state).unwrap_or_default();
-    let earned = Points::try_from(nullifiers.len()).expect("fits in u32");
+    let earned = Points::try_from(nullifiers.len()).expect("a claim's points fit in Points");
     let total = state.points.entry(period).or_default();
-    *total = total.checked_add(earned).expect("points fit in u32");
+    *total = total.checked_add(earned).expect("points fit in Points");
 
     let program = input.receiver.program_account_id;
     Response::set_state(encode(&state)).send(SyncMessage::new(
         period_actor(program, period),
-        &Message::Claim { period, root, leaf_count, nullifiers: nullifiers.into_iter().collect() },
+        &Message::Claim {
+            period,
+            root,
+            leaf_count,
+            nullifiers: nullifiers.into_iter().collect(),
+        },
     ))
 }
 ```
@@ -340,7 +513,7 @@ The two "only X sends Y" rules are properties of the program's code, not of the 
 ### 2. Publish a period (oracle)
 
 Off-chain:
-1. Collect the period's voucher commitments in slot order (toy: from a file).
+1. Collect the period's voucher commitments in slot order (for now from a file; reading them from Bedrock's finalized block headers is not built yet).
 2. `tree = MerkleTree::build(&cms)`; `root = tree.root()`; `leaf_count = cms.len()`.
 3. Make each commitment's path, `tree.path(index)`, available to wallets. How is outside this program (probably Bedrock's node); the oracle CLI writes them to a file for tests.
 4. Read `period_actor(program, period)`; stop if it already has state.

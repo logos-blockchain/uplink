@@ -1,5 +1,7 @@
 # Participation program: implementation plan
 
+> **The plan the program was first built to.** It describes a toy voucher opening, a claim limit of 64 and no claim deadline. The program has since moved on: it opens real Bedrock vouchers with Poseidon2, limits a claim to 16 vouchers, and closes a period's claims two periods later. The [README](../README.md), [`actors_and_workflow.md`](actors_and_workflow.md) and [`cycles.md`](cycles.md) describe it as it is.
+
 This document provides an outline for implementing the participation program: a LEZ program that gives a node operator one point for each block it produced in a period. An oracle publishes a SHA-256 Merkle root of each period's voucher commitments. A user opens their vouchers in a private execution, proves each one is in the period's tree, and earns one point per voucher in their own private participant actor, recorded per period. A public nullifier per voucher stops it being claimed twice. Points are redeemed at the end of the testnet by opening the participant's private account (see *Deferred*).
 
 The program replaces Uplink's referral program but shares no code with it. It borrows two patterns from Uplink: a hardcoded oracle key, and one public PDA per period. Uplink hardcoded the oracle's account and required it to sign; here the program holds the oracle's public key and checks its signature on each publication, so the oracle needs no account or actor.

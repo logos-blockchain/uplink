@@ -1,6 +1,6 @@
 //! Cycle counts of the built guest, run directly in the RISC Zero executor as LEE runs it: the
 //! claim size the program can afford, and a regression check that fails if handlers grow more
-//! expensive. The figures are for the toy voucher opening.
+//! expensive. `docs/cycles.md` records the figures.
 #![expect(
     clippy::tests_outside_test_module,
     reason = "integration tests live outside a test module"

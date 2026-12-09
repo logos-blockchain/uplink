@@ -10,7 +10,6 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 borsh.workspace = true
-common.workspace = true
 ed25519-dalek.workspace = true
 lee.workspace = true
 lez_integration_tests.workspace = true

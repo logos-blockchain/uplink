@@ -8122,7 +8122,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "borsh",
- "common",
  "ed25519-dalek 2.2.0",
  "integration_tests",
  "lee",
@@ -8157,7 +8156,6 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "hex",
  "lee",
- "lee_core",
  "participation_core",
  "tokio",
  "wallet",
@@ -8182,9 +8180,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "borsh",
- "common",
  "lee",
- "lee_core",
  "participation_core",
  "participation_methods",
  "rand 0.8.8",

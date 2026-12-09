@@ -1,7 +1,6 @@
 //! The participation program's actor handlers.
 
 use lee_core::program::{ReceiveInput, Response};
-pub use participation_core as core;
 use participation_core::Message;
 
 mod nullifier;

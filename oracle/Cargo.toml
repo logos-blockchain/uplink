@@ -19,7 +19,6 @@ common.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
 lee.workspace = true
-lee_core.workspace = true
 participation_core.workspace = true
 tokio.workspace = true
 wallet.workspace = true

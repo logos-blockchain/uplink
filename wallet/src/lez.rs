@@ -29,6 +29,10 @@ pub struct LezBackend<'wallet, C: WalletSequencerClient> {
     /// Who pays each claim's fee. `None` lets the wallet choose among the claim's private
     /// accounts.
     pub fee_payer: Option<FeePayer>,
+    /// The fee settings every claim declares (tip, gas limit, headroom, …). The wallet's own can't
+    /// be read back, so the backend sets these on it for each send, with a public payer added when
+    /// there is one, and leaves them set.
+    pub fee_params: FeeParams,
 }
 
 /// A claim's fee payer.
@@ -104,15 +108,21 @@ impl<C: WalletSequencerClient> ClaimBackend for LezBackend<'_, C> {
             ProgramCatalog::from([(self.program, participation_methods::participation())]);
         // A public payer is set as the wallet's payer for this send; a private one is named to it.
         let private_payer = match self.fee_payer {
-            Some(FeePayer::Private(payer)) => Some(payer),
+            Some(FeePayer::Private(payer)) => {
+                self.wallet.set_fee_params(self.fee_params);
+                Some(payer)
+            }
             Some(FeePayer::Public(payer)) => {
                 self.wallet.set_fee_params(FeeParams {
                     payer: Some(AccountIdWithPrivacy::Public(payer)),
-                    ..FeeParams::default()
+                    ..self.fee_params
                 });
                 None
             }
-            None => None,
+            None => {
+                self.wallet.set_fee_params(self.fee_params);
+                None
+            }
         };
         let mentions = self.mentions(period, openings);
         let sent = self
@@ -126,7 +136,7 @@ impl<C: WalletSequencerClient> ClaimBackend for LezBackend<'_, C> {
                 |_| Ok(()),
             )
             .await;
-        self.wallet.set_fee_params(FeeParams::default());
+        self.wallet.set_fee_params(self.fee_params);
         // Proving runs the public part against the state just read, so a voucher already claimed
         // makes the program fail here, before anything is sent. Any other error stops the claim: it
         // must never be taken for a spent voucher.
@@ -174,7 +184,9 @@ pub async fn points<C: WalletSequencerClient>(
         .with_context(|| {
             anyhow!("participant {participant} is not a private account of this wallet")
         })?;
-    Ok(crate::points(decode::<ParticipationState>(
-        account.data.actor_state(program),
-    )))
+    Ok(
+        decode::<ParticipationState>(account.data.actor_state(program))
+            .map(|state| state.points)
+            .unwrap_or_default(),
+    )
 }

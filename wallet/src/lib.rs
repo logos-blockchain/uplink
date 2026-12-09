@@ -8,13 +8,13 @@
 //! claimed between that read and inclusion.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
 use participation_core::{
-    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Nullifier, Opening, Period, PeriodState, Points,
+    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Nullifier, Opening, Period, PeriodState,
     voucher::nullifier,
 };
 
@@ -151,12 +151,6 @@ async fn ensure_current(
         state.revision
     );
     Ok(())
-}
-
-/// A participant's points, per period, from its decoded state.
-#[must_use]
-pub fn points(state: Option<participation_core::ParticipationState>) -> BTreeMap<Period, Points> {
-    state.map(|state| state.points).unwrap_or_default()
 }
 
 #[cfg(test)]

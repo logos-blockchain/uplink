@@ -14,7 +14,7 @@ use participation_wallet::{
     ClaimReport, ClaimedRecord, claim,
     lez::{FeePayer, LezBackend},
 };
-use wallet::program_facades::program_loader::ProgramLoader;
+use wallet::{FeeParams, program_facades::program_loader::ProgramLoader};
 
 /// The development oracle key's seed, matching `ORACLE_PUBLIC_KEY`.
 pub const ORACLE_SEED: [u8; 32] = [1; 32];
@@ -130,6 +130,7 @@ pub async fn claim_into(
         program,
         participant: participant.account,
         fee_payer: participant.fee_payer,
+        fee_params: FeeParams::default(),
     };
     claim(
         &mut backend,

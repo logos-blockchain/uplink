@@ -55,12 +55,6 @@ impl PathsFile {
         std::fs::write(path, borsh::to_vec(self)?)
             .with_context(|| format!("failed to write {}", path.display()))
     }
-
-    pub fn read(path: &Path) -> Result<Self> {
-        let bytes =
-            std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-        borsh::from_slice(&bytes).with_context(|| format!("{} is not a paths file", path.display()))
-    }
 }
 
 /// Reads a file of 32-byte voucher commitments, in slot order.
