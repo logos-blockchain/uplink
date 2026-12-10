@@ -513,7 +513,7 @@ The two "only X sends Y" rules are properties of the program's code, not of the 
 ### 2. Publish a period (oracle)
 
 Off-chain:
-1. Collect the period's voucher commitments in slot order (for now from a file; reading them from Bedrock's finalized block headers is not built yet).
+1. Collect the period's voucher commitments in slot order: each canonical Bedrock block's `proof_of_leadership.voucher_cm`, over the slots that start in the period (counted from the program's launch slot), once the node's last irreversible block is past them. A file of commitments also works.
 2. `tree = MerkleTree::build(&cms)`; `root = tree.root()`; `leaf_count = cms.len()`.
 3. Make each commitment's path, `tree.path(index)`, available to wallets. How is outside this program (probably Bedrock's node); the oracle CLI writes them to a file for tests.
 4. Read `period_actor(program, period)`; stop if it already has state.

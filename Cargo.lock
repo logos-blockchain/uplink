@@ -8132,6 +8132,7 @@ dependencies = [
  "program_loader_core",
  "sequencer_service_rpc",
  "tokio",
+ "url",
  "wallet",
 ]
 
@@ -8154,10 +8155,15 @@ dependencies = [
  "clap",
  "common",
  "ed25519-dalek 2.2.0",
+ "futures",
  "hex",
  "lee",
+ "logos-blockchain-common-http-client",
+ "logos-blockchain-core",
+ "logos-blockchain-http-api-common",
  "participation_core",
  "tokio",
+ "url",
  "wallet",
 ]
 

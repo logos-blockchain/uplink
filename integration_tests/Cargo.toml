@@ -20,4 +20,5 @@ participation_wallet.workspace = true
 program_loader_core.workspace = true
 sequencer_service_rpc = { workspace = true, features = ["client"] }
 tokio.workspace = true
+url.workspace = true
 wallet.workspace = true
