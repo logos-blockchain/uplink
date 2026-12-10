@@ -31,6 +31,21 @@ operator's own private account, and are redeemed at the end of the testnet.
    (`CLAIM_PERIODS` = 3). Periods are published in order, after they end, so publishing period
    k + 2 closes period k: no more claims, and no more fixes.
 
+## The oracle
+
+`participation-oracle publish --node <URL> --start-slot <SLOT> --period <N>` reads period N's voucher
+commitments from a Bedrock node and publishes their root. Every Bedrock block header carries its
+leader's voucher commitment, and the ledger adds exactly that one to its vouchers for each block, so
+a period's commitments are those of the canonical blocks in its slots, in slot order.
+
+Periods start at the program's launch, `--start-slot`, and last `--period-secs` each (3 minutes by
+default, while under test): period N covers the slots that start in `[N * length, (N + 1) * length)`
+after the start slot, converted with the chain's slot durations, era by era. The oracle reads a
+period only once the node's last irreversible block is at or past its last slot (`--wait` polls until
+then), and checks the blocks it read chain together from the block before the period to the one
+after, so a block the node's stream dropped fails the publication rather than leaving a voucher out.
+`--commitments <FILE>` still publishes from a file of 32-byte commitments instead.
+
 [`docs/actors_and_workflow.md`](docs/actors_and_workflow.md) gives each actor's code and every
 workflow; [`docs/implementation_plan.md`](docs/implementation_plan.md) the plan it was built to.
 
@@ -84,7 +99,7 @@ target/release/prove_bench
 ## Not yet here
 
 - **Redemption** at the end of the testnet, and the payout it feeds.
-- **Commitments from Bedrock:** the oracle reads a period's commitments from a file, not yet from
-  finalized block headers.
+- **The launch slot** is passed to the oracle, not fixed anywhere on chain, and the 3-minute period is
+  for testing.
 - **A devnet and an operator CLI**, in place of the referral program's.
 - **The oracle key** is a development key.

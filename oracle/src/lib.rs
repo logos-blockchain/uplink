@@ -18,6 +18,8 @@ use participation_core::{
 };
 use wallet::{AccountIdentity, WalletCore};
 
+pub mod bedrock;
+
 /// Whether a publication must be a period's first or a fix of an existing root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Publishing {

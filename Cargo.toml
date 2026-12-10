@@ -28,6 +28,9 @@ lez_integration_tests = { package = "integration_tests", git = "https://github.c
 # check the opening against.
 logos-blockchain-core = { git = "https://github.com/logos-blockchain/logos-blockchain.git", tag = "0.4.0" }
 logos-blockchain-poseidon2 = { git = "https://github.com/logos-blockchain/logos-blockchain.git", tag = "0.4.0" }
+# Bedrock's node API, for the oracle to read a period's vouchers from block headers.
+logos-blockchain-common-http-client = { git = "https://github.com/logos-blockchain/logos-blockchain.git", tag = "0.4.0" }
+logos-blockchain-http-api-common = { git = "https://github.com/logos-blockchain/logos-blockchain.git", tag = "0.4.0" }
 # Bedrock's Poseidon2 permutation, at the revision Bedrock 0.4.0 pins.
 jf-poseidon2 = { git = "https://github.com/EspressoSystems/jellyfish.git", rev = "8d80230358e900f8d63765a937f63f4978ca1daa", default-features = false, features = ["bn254"] }
 
@@ -43,11 +46,13 @@ ark-ff = { version = "0.5", default-features = false }
 borsh = "1.5.7"
 clap = { version = "4.5.42", features = ["derive", "env"] }
 ed25519-dalek = { version = "2.2.0", default-features = false }
+futures = "0.3.31"
 hex = "0.4.3"
 risc0-bigint2 = { version = "1.4", features = ["unstable"] }
 rand = { version = "0.8.5", features = ["std", "std_rng", "getrandom"] }
 risc0-zkvm = { version = "3.1.0", default-features = false, features = ['std'] }
 tokio = { version = "1.50", features = ["macros", "rt-multi-thread"] }
+url = "2.5.4"
 
 [workspace.lints.rust]
 warnings = "deny"
