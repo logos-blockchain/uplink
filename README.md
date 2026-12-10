@@ -46,6 +46,13 @@ then), and checks the blocks it read chain together from the block before the pe
 after, so a block the node's stream dropped fails the publication rather than leaving a voucher out.
 `--commitments <FILE>` still publishes from a file of 32-byte commitments instead.
 
+`participation-oracle run --node <URL> --start-slot <SLOT> --key-file <FILE> --payer <ACCOUNT>` runs
+the oracle as a service: every `--interval-secs` (5) it finds the first period not yet published on
+chain, publishes it once it is final, and sends it again if it has not landed after a minute (a second
+first publication of a period is refused on chain, so a resend never publishes twice). It keeps no
+state of its own, so a restart picks up where the chain is. A period with no blocks stops it, since
+the program takes no empty period: it logs that on every check rather than skipping ahead.
+
 [`docs/actors_and_workflow.md`](docs/actors_and_workflow.md) gives each actor's code and every
 workflow; [`docs/implementation_plan.md`](docs/implementation_plan.md) the plan it was built to.
 

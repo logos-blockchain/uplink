@@ -356,7 +356,7 @@ fn period_vouchers(
     }
     match (next, parent) {
         (Next::Parent(id), Some(parent)) => {
-            ensure!(id == parent, "a block of the period is missing at its end")
+            ensure!(id == parent, "a block of the period is missing at its end");
         }
         // Only genesis, which the node does not serve, comes before the period's end.
         (Next::Parent(_), None) => {}

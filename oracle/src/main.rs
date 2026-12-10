@@ -1,5 +1,6 @@
 #![expect(
     clippy::print_stdout,
+    clippy::print_stderr,
     reason = "This is a CLI application, printing to stdout is expected and convenient"
 )]
 
@@ -7,7 +8,8 @@
 //!
 //! The wallet is loaded the way the LEZ `wallet` binary loads it (`LEE_WALLET_HOME_DIR`), and pays
 //! each publication from `--payer`. A period's commitments come from a Bedrock node's finalized
-//! blocks (`--node`) or from a file (`--commitments`).
+//! blocks (`--node`) or from a file (`--commitments`). `run` publishes every period from the node
+//! as it becomes final, as a long-running service.
 
 use core::time::Duration;
 use std::path::PathBuf;
@@ -21,6 +23,7 @@ use participation_oracle::{
     PathsFile, Publishing,
     bedrock::{BedrockNode, PeriodVouchers, Schedule},
     period_state, publish, read_commitments,
+    service::Service,
 };
 use url::Url;
 use wallet::WalletCore;
@@ -41,6 +44,8 @@ enum Command {
     Publish(PublishArgs),
     /// Replace a period's root (unexpected: only to fix a wrong publication).
     Correct(PublishArgs),
+    /// Publish every period from a Bedrock node as it becomes final, until stopped.
+    Run(RunArgs),
     /// Print a period's published state.
     Show {
         #[arg(long)]
@@ -64,7 +69,28 @@ struct PublishArgs {
     #[arg(long)]
     out: Option<PathBuf>,
     #[command(flatten)]
-    node_args: NodeArgs,
+    schedule: ScheduleArgs,
+    /// With `--node`, wait for the period to be final instead of failing.
+    #[arg(long)]
+    wait: bool,
+}
+
+#[derive(clap::Args)]
+struct RunArgs {
+    /// Bedrock node whose finalized blocks hold the periods' vouchers.
+    #[arg(long, env = "BEDROCK_NODE")]
+    node: Url,
+    #[command(flatten)]
+    schedule: ScheduleArgs,
+    /// File holding the oracle's 32-byte Ed25519 secret key, as hex.
+    #[arg(long)]
+    key_file: PathBuf,
+    /// Public account in the wallet that pays the fees.
+    #[arg(long)]
+    payer: AccountId,
+    /// Seconds between checks of the node and the chain.
+    #[arg(long, default_value_t = 5)]
+    interval_secs: u64,
 }
 
 /// Where a period's voucher commitments come from.
@@ -79,17 +105,26 @@ struct Source {
     commitments: Option<PathBuf>,
 }
 
+/// How the chain's time is cut into periods.
 #[derive(clap::Args)]
-struct NodeArgs {
-    /// With `--node`, the slot the first period starts at: the program's launch.
+struct ScheduleArgs {
+    /// With a node, the slot the first period starts at: the program's launch.
     #[arg(long, env = "PARTICIPATION_START_SLOT")]
     start_slot: Option<u64>,
-    /// How long a period lasts, in seconds from the chain's genesis.
+    /// How long a period lasts, in seconds.
     #[arg(long, default_value_t = participation_oracle::bedrock::DEFAULT_PERIOD_LENGTH.as_secs())]
     period_secs: u64,
-    /// With `--node`, wait for the period to be final instead of failing.
-    #[arg(long)]
-    wait: bool,
+}
+
+impl ScheduleArgs {
+    fn schedule(&self) -> Result<Schedule> {
+        Ok(Schedule {
+            start_slot: self.start_slot.context(
+                "reading a node needs --start-slot, the slot the first period starts at",
+            )?,
+            length: Duration::from_secs(self.period_secs),
+        })
+    }
 }
 
 #[tokio::main]
@@ -102,6 +137,25 @@ async fn main() -> Result<()> {
         }
         Command::Correct(publish_args) => {
             run_publish(&wallet, args.program, publish_args, Publishing::Fix).await
+        }
+        Command::Run(run_args) => {
+            let service = Service {
+                wallet: &wallet,
+                program: args.program,
+                key: read_key(&run_args.key_file)?,
+                payer: run_args.payer,
+                node: BedrockNode::new(run_args.node),
+                schedule: run_args.schedule.schedule()?,
+            };
+            service
+                .run(
+                    Duration::from_secs(run_args.interval_secs),
+                    |step| match step {
+                        Ok(step) => println!("{step}"),
+                        Err(error) => eprintln!("oracle: {error:#}"),
+                    },
+                )
+                .await
         }
         Command::Show { period } => {
             match period_state(&wallet, args.program, period).await? {
@@ -125,7 +179,7 @@ async fn run_publish(
     publishing: Publishing,
 ) -> Result<()> {
     let cms = if let Some(node) = &args.source.node {
-        node_commitments(node, args.period, &args.node_args).await?
+        node_commitments(node, args.period, &args.schedule, args.wait).await?
     } else {
         let path = args
             .source
@@ -164,15 +218,11 @@ async fn run_publish(
 async fn node_commitments(
     node: &Url,
     period: Period,
-    args: &NodeArgs,
+    schedule: &ScheduleArgs,
+    wait: bool,
 ) -> Result<Vec<participation_core::VoucherCm>> {
     let node = BedrockNode::new(node.clone());
-    let schedule = Schedule {
-        start_slot: args
-            .start_slot
-            .context("--node needs --start-slot, the slot the first period starts at")?,
-        length: Duration::from_secs(args.period_secs),
-    };
+    let schedule = schedule.schedule()?;
     loop {
         match node.period_vouchers(&schedule, period).await? {
             PeriodVouchers::Final { slots, vouchers } => {
@@ -186,7 +236,7 @@ async fn node_commitments(
                 );
                 return Ok(vouchers);
             }
-            PeriodVouchers::Pending { slots, lib_slot } if args.wait => {
+            PeriodVouchers::Pending { slots, lib_slot } if wait => {
                 println!(
                     "period {period}: waiting for slot {} to be final (last irreversible: {lib_slot})",
                     slots.end.saturating_sub(1)
