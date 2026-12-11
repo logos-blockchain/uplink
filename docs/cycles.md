@@ -27,22 +27,15 @@ The tests require a full claim's private and public parts, and a publication, ea
 
 ## Real proving
 
-`tools/prove_bench` proves a one-voucher claim for real, through `execute_and_prove` as a wallet runs it: the participation guest and LEZ's privacy circuit, down to the succinct receipt. On an i7-1270P (16 threads, CPU only, release build):
+`tools/prove_bench N` proves a claim of N vouchers for real, through `execute_and_prove` as a wallet runs it: the participation guest and LEZ's privacy circuit, down to the succinct receipt. Its vouchers sit in a 2^20-leaf tree. On an i7-1270P (16 threads, CPU only, release build), each proof verified:
 
-| | Proved cycles | Segments |
-| --- | ---: | ---: |
-| Participation guest | 262,144 | 1 |
-| Privacy circuit | 1,048,576 | 1 |
-| **Wall time** | **359.5 s** | |
-| Peak memory | 9.2 GB | |
+| Claim | Guest: user cycles, segments | Circuit: user cycles, segments | Proved cycles, both | Wall time | Peak memory |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 voucher | 144,852, 1 | 841,721, 1 | 1,310,720 | 346 s | 9.3 GiB |
+| 2 vouchers | 275,129, 1 | 855,300, 1 | 1,572,864 | 397 s | 9.3 GiB |
+| 4 vouchers | 536,423, 1 | 880,206, 2 | 2,162,688 | 553 s | 9.3 GiB |
+| 8 vouchers | 1,057,083, 2 | 935,053, 2 | 2,490,368 | 618 s | 9.3 GiB |
 
-That is about 274 µs per proved cycle on this machine; LEZ's own benchmark gives about 50 µs on an Apple M5 Pro. Peak memory is set by the privacy circuit's 2^20 segment, not by the number of vouchers. Scaled from it, a claim takes:
+That is about 250–265 µs per proved cycle on this machine; LEZ's own benchmark gives about 50 µs on an Apple M5 Pro. The privacy circuit grows by about 13k cycles per voucher (one more nullifier actor, and a longer `Claim`), and needs a second, small segment from 4 vouchers. Peak memory is set by the 2^20 segment, not by the number of vouchers: more vouchers add segments, proved one after another. A 16-voucher claim, about 3.5M proved cycles, comes to about 15 minutes.
 
-| Claim | Proved cycles, with the circuit | Proving time on the i7-1270P |
-| --- | ---: | ---: |
-| 1 voucher | about 1.31M | about 6 min (measured) |
-| 4 vouchers | about 2.10M | about 10 min |
-| 8 vouchers | about 2.36M | about 11 min |
-| 16 vouchers | about 3.41M | about 16 min |
-
-For one voucher, the privacy circuit is most of the cost.
+For one voucher, the privacy circuit is most of the cost, so batching pays: 8 vouchers in one claim take 10 minutes, against 46 as eight claims of one.

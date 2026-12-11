@@ -15,3 +15,4 @@ lee = { workspace = true, features = ["prove", "test-signer"] }
 lee_core.workspace = true
 participation_core.workspace = true
 participation_methods.workspace = true
+risc0-zkvm.workspace = true

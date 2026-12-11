@@ -45,7 +45,7 @@ workflow; [`docs/implementation_plan.md`](docs/implementation_plan.md) the plan 
 | `oracle` | `participation_oracle` | Publishing and fixing period roots, and its CLI |
 | `wallet` | `participation_wallet` | Claiming through the LEZ wallet, in batches, and reading points |
 | `integration_tests` | `participation_integration_tests` | End-to-end tests against a sequencer and a Bedrock node |
-| `tools/prove_bench` | `prove_bench` | Proves a one-voucher claim for real and reports its cost |
+| `tools/prove_bench` | `prove_bench` | Proves a claim of 1 to 16 vouchers for real and reports its cost |
 
 LEZ crates are pinned to one release (`v0.4.1`). Every LEZ crate must come from the same tag.
 
@@ -71,14 +71,15 @@ Tests always run with `RISC0_DEV_MODE=1`, so they execute the guest without prov
 
 ## Cost
 
-A one-voucher claim proves in about 6 minutes on a laptop CPU (an i7-1270P, 9.2 GB peak): its guest
-is one 2^18 segment, and LEZ's privacy circuit one 2^20 segment. Each further voucher adds about
-130k cycles. `MAX_CLAIM_VOUCHERS` is 16. To measure on another machine (several GB of memory, minutes
-of CPU):
+A one-voucher claim proves in about 6 minutes on a laptop CPU (an i7-1270P, 9.3 GiB peak), and an
+8-voucher claim in about 10: LEZ's privacy circuit, one 2^20 segment, is most of a small claim's
+cost, and each further voucher adds about 130k guest cycles. `MAX_CLAIM_VOUCHERS` is 16.
+[`docs/cycles.md`](docs/cycles.md) has the measurements. To prove a claim of N vouchers on another
+machine (several GB of memory, minutes of CPU):
 
 ```sh
 cargo build --release -p prove_bench -j 4
-target/release/prove_bench
+target/release/prove_bench N
 ```
 
 ## Not yet here

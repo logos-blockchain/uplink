@@ -1,14 +1,21 @@
-//! Real proving of a one-voucher private claim: the participation guest and LEZ's privacy circuit,
-//! through `execute_and_prove` as a wallet runs it. A release binary, since LEZ refuses its
-//! `test-utils` feature in release; run it alone, without `RISC0_DEV_MODE`, under a memory cap:
+//! Real proving of a private claim of N vouchers (default 1): the participation guest and LEZ's
+//! privacy circuit, through `execute_and_prove` as a wallet runs it. A release binary, since LEZ
+//! refuses its `test-utils` feature in release; run it alone, without `RISC0_DEV_MODE`, under a
+//! memory cap:
 //!
 //! ```sh
 //! cargo build --release -p prove_bench -j 4
-//! systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 target/release/prove_bench
+//! systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 target/release/prove_bench 4
 //! ```
 #![expect(
     clippy::print_stdout,
     reason = "a measurement, printing what it measures"
+)]
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::integer_division_remainder_used,
+    reason = "a measurement over small known values"
 )]
 
 use std::{
@@ -29,14 +36,17 @@ use lee_core::{
     AuthorizationSecretKey, PrivateWitness, ProvingInput, RootCall,
     account::{AccountId, ActorState},
     execution_state::{PublicExecutionContext, TransactionEntry},
+    program::ReceiveInput,
+    to_frame,
 };
 use participation_core::{
-    MerkleIndex, MerklePath, Message, Opening, Period, VoucherSecret,
+    MAX_CLAIM_VOUCHERS, MerkleIndex, Message, Opening, Period, VoucherCm, VoucherSecret,
     actors::{nullifier_actor, period_actor, period_seed},
-    merkle::{leaf_hash, node_hash},
+    merkle::MerkleTree,
     oracle::{Publication, publication_message},
     voucher::{nullifier, voucher_commitment},
 };
+use risc0_zkvm::{ExecutorEnv, default_executor};
 
 // The first period: published without a predecessor.
 const PERIOD: Period = 0;
@@ -56,19 +66,42 @@ fn main() {
         "unset RISC0_DEV_MODE to prove for real"
     );
 
-    // One voucher on a 20-level path, its root folded from the path.
-    let secret = VoucherSecret([5; 32]);
-    let cm = voucher_commitment(&secret).unwrap();
-    let index: MerkleIndex = 0x5_5555;
-    let siblings: Vec<[u8; 32]> = (0..20_u8).map(|level| [level; 32]).collect();
-    let mut root = leaf_hash(&cm);
-    for (level, sibling) in siblings.iter().enumerate() {
-        root = if (index >> level) & 1 == 0 {
-            node_hash(&root, sibling)
-        } else {
-            node_hash(sibling, &root)
-        };
-    }
+    let count: usize = std::env::args()
+        .nth(1)
+        .map_or(1, |arg| arg.parse().expect("the voucher count is a number"));
+    assert!(
+        (1..=MAX_CLAIM_VOUCHERS).contains(&count),
+        "a claim opens 1 to {MAX_CLAIM_VOUCHERS} vouchers"
+    );
+
+    // A 2^20-leaf tree whose leaves at multiples of TREE_LEAVES / MAX_CLAIM_VOUCHERS are real
+    // vouchers; the claim opens the first `count` of them. Paths are 20 levels deep.
+    let spacing = TREE_LEAVES / MerkleIndex::try_from(MAX_CLAIM_VOUCHERS).unwrap();
+    let secret_at = |i: MerkleIndex| {
+        let mut bytes = [0; 32];
+        bytes[..4].copy_from_slice(&i.to_le_bytes());
+        VoucherSecret(bytes)
+    };
+    let cms: Vec<VoucherCm> = (0..TREE_LEAVES)
+        .map(|i| {
+            if i % spacing == 0 {
+                voucher_commitment(&secret_at(i)).unwrap()
+            } else {
+                VoucherCm(secret_at(i).0)
+            }
+        })
+        .collect();
+    let tree = MerkleTree::build(&cms);
+    let root = tree.root();
+    let openings: Vec<Opening> = (0..MerkleIndex::try_from(count).unwrap())
+        .map(|k| {
+            let index = k * spacing;
+            Opening {
+                secret: secret_at(index),
+                path: tree.path(index),
+            }
+        })
+        .collect();
 
     // Publish the period (public execution: nothing to prove).
     let mut state = GenesisBuilder::new()
@@ -123,12 +156,40 @@ fn main() {
         period: PERIOD,
         root,
         leaf_count: TREE_LEAVES,
-        openings: vec![Opening {
-            secret,
-            path: MerklePath { index, siblings },
-        }],
+        openings: openings.clone(),
     };
-    let public_actors = vec![period, nullifier_actor(program_id(), &nullifier(&secret))];
+    let public_actors: Vec<Actor> = std::iter::once(period)
+        .chain(
+            openings
+                .iter()
+                .map(|opening| nullifier_actor(program_id(), &nullifier(&opening.secret))),
+        )
+        .collect();
+
+    // The guest's own run, for its cycles and segments.
+    let delivery = ReceiveInput {
+        receiver: participant,
+        from: None,
+        grants: BTreeSet::from([participant]),
+        pre_state: ActorState::empty(),
+        message: borsh::to_vec(&claim).unwrap(),
+    };
+    let env = ExecutorEnv::builder()
+        .write_slice(&to_frame(&borsh::to_vec(&delivery).unwrap()))
+        .build()
+        .unwrap();
+    let session = default_executor().execute(env, guest().elf()).unwrap();
+    let proved: u64 = session
+        .segments
+        .iter()
+        .map(|segment| 1_u64 << segment.po2)
+        .sum();
+    println!(
+        "{count} vouchers; guest: {} user cycles, {} proved cycles, {} segments",
+        session.cycles(),
+        proved,
+        session.segments.len()
+    );
     let period_state = state
         .get_account_by_id(period.account_id)
         .data

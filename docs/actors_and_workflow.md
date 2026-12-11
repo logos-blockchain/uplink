@@ -169,7 +169,7 @@ pub fn verify(root: &MerkleNode, leaf_count: MerkleIndex, cm: &VoucherCm, path: 
     node == *root
 }
 
-pub struct MerkleTree { levels: Vec<Vec<MerkleNode>> }      // oracle and wallet only
+pub struct MerkleTree { leaf_count: MerkleIndex, levels: Vec<Vec<MerkleNode>> }      // oracle and wallet only
 impl MerkleTree {
     pub fn build(cms: &[VoucherCm]) -> Self;
     pub fn root(&self) -> MerkleNode;
@@ -208,7 +208,7 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
         Message::Spend { period } => nullifier::spend(input, period),
         Message::ConfirmPublished { period } => period::confirm_published(input, period),
         Message::Close { period } => period::close(input, period),
-        Message::ProveClaim { period, root, leaf_count, openings } => participant::prove_claim(input, period, root, leaf_count, openings),
+        Message::ProveClaim { period, root, leaf_count, openings } => participant::prove_claim(input, period, root, leaf_count, &openings),
     }
 }
 ```
@@ -539,7 +539,7 @@ Off-chain, in the wallet:
 The wallet is given, for each voucher, its Merkle path, plus the root and leaf count they were built for.
 
 1. Read the period actor: `PeriodState { root, leaf_count, .. }`. Check that it matches the root and leaf count given; if not, stop and ask for paths under the current root.
-2. For each voucher secret the user holds for this period: compute `cm` and `nf`; skip it if the wallet's local record shows it claimed. The wallet never asks the network about a nullifier: that would show the node which nullifiers this client holds just before claiming them.
+2. For each voucher secret the user holds for this period: compute `cm` and `nf`, and check `cm`'s path against the root; if any fails, stop before proving anything. Drop repeated vouchers, and skip those the wallet's local record shows claimed. The wallet never asks the network about a nullifier: that would show the node which nullifiers this client holds just before claiming them.
 3. Split the remaining openings into batches of at most `MAX_CLAIM_VOUCHERS`.
 4. For each batch, one privacy-preserving transaction rooted at the participant actor, presented blinded with a fresh factor (presented canonically, its account id would appear in the public `Claim`), each waiting for the previous one (every claim replaces the participant's private commitment). The transaction declares the participant as a private signer for the participation program; the period actor and each of the batch's nullifier actors as public non-signing accounts; and the fee payer. Declaring is required for every public actor the transaction touches; the nullifier actors, being new, must also be admitted, which the period actor's seeds do.
 
@@ -558,7 +558,7 @@ wallet ─ ProveClaim ─▶ │ participant: verify k openings, k distinct nfs,
                                      nullifier(nf_i): from own program, empty → Spent{period}
 ```
 
-Any failure reverts the whole transaction, the participant's points included. If a voucher was already claimed (after a restore from seed, or from another device), the batch reverts with its fee charged; the error names the spent nullifier's actor, so the wallet drops that voucher, records it and resubmits the rest.
+Any failure reverts the whole transaction, the participant's points included. If a voucher was already claimed (after a restore from seed, or from another device), the batch fails: usually while the wallet builds it, since proving runs the public part against the state it read, and as a charged revert only if the voucher was claimed between that read and inclusion. The wallet then splits the batch in halves and resubmits them, down to the single voucher that fails, which it records as claimed.
 
 Public: the period, the root, the k nullifiers (and so k). Private: the participant's account, its points, the secrets, commitments and paths.
 
