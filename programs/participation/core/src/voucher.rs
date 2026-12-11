@@ -77,11 +77,11 @@ mod tests {
                 below
             }),
         ];
-        for secret in secrets {
+        for (case, secret) in secrets.iter().enumerate() {
             assert_eq!(
-                voucher_commitment(&secret).unwrap().0,
-                bedrock_commitment(&secret),
-                "{secret:?}"
+                voucher_commitment(secret).unwrap().0,
+                bedrock_commitment(secret),
+                "case {case}"
             );
         }
     }

@@ -28,8 +28,14 @@ pub type MerkleNode = [u8; 32];
 /// 0 for a period's first publication; each fix adds one.
 pub type Revision = u8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct VoucherSecret(pub [u8; 32]);
+
+impl core::fmt::Debug for VoucherSecret {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("VoucherSecret(..)")
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
 pub struct VoucherCm(pub [u8; 32]);
@@ -232,6 +238,21 @@ mod tests {
             assert_eq!(encode(&message), expected, "{message:?}");
             assert_eq!(borsh::from_slice::<Message>(&expected).unwrap(), message);
         }
+    }
+
+    #[test]
+    fn a_secret_never_prints() {
+        let opening = Opening {
+            secret: VoucherSecret([5; 32]),
+            path: MerklePath {
+                index: 0,
+                siblings: Vec::new(),
+            },
+        };
+        assert_eq!(
+            format!("{opening:?}"),
+            "Opening { secret: VoucherSecret(..), path: MerklePath { index: 0, siblings: [] } }"
+        );
     }
 
     #[test]

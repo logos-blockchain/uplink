@@ -21,7 +21,7 @@ The public part of a claim, which the sequencer runs and nothing proves:
 | Period `Claim`, 16 nullifiers | 99,676 |
 | `Spend`, each | 9,380 |
 | Public part of a 16-voucher claim | 249,756 |
-| `Publish` (Ed25519 verification, and on a first publication two messages to earlier periods) | 945,206 |
+| `Publish` (Ed25519 verification, and on a first publication two messages to earlier periods) | 942,461 |
 
 The tests require a full claim's private and public parts, and a publication, each to fit in a quarter of LEE's default 32M-cycle budget.
 
