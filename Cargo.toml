@@ -1,14 +1,13 @@
 [workspace]
 resolver = "3"
 members = [
-  "programs/referral/core",
-  "programs/referral",
-  "programs/referral/methods",
+  "programs/participation/core",
+  "programs/participation",
+  "programs/participation/methods",
+  "oracle",
   "wallet",
-  "cli",
   "integration_tests",
-  "devnet/tool",
-  "devnet/dashboard",
+  "tools/prove_bench",
 ]
 
 [workspace.package]
@@ -16,39 +15,38 @@ license = "MIT"
 
 [workspace.dependencies]
 # Logos Execution Zone, pinned to one release. Every LEZ crate must come from the same tag.
-lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.3.1" }
-lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.3.1" }
-common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.3.1" }
-wallet = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.3.1" }
-key_protocol = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.3.1" }
-build_utils = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.3.1" }
-indexer_service_rpc = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.3.1" }
-indexer_service_protocol = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.3.1" }
-program_loader_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.3.1" }
-testnet_initial_state = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.3.1" }
-integration_tests = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.3.1" }
+lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+build_utils = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+wallet = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+program_loader_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+sequencer_service_rpc = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+lez_integration_tests = { package = "integration_tests", git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 
-# Logos blockchain node API, at the revision LEZ v0.3.1 pins.
-lb-common-http-client = { package = "logos-blockchain-common-http-client", git = "https://github.com/logos-blockchain/logos-blockchain.git", rev = "3926a532b9d96d62747da064161a115a7c0c5a3e" }
-lb-core = { package = "logos-blockchain-core", git = "https://github.com/logos-blockchain/logos-blockchain.git", rev = "3926a532b9d96d62747da064161a115a7c0c5a3e" }
-lb-http-api-common = { package = "logos-blockchain-http-api-common", git = "https://github.com/logos-blockchain/logos-blockchain.git", rev = "3926a532b9d96d62747da064161a115a7c0c5a3e" }
+# Bedrock, at the release LEZ v0.4.1 pins: its Poseidon2 for the voucher opening, and its core to
+# check the opening against.
+logos-blockchain-core = { git = "https://github.com/logos-blockchain/logos-blockchain.git", tag = "0.4.0" }
+logos-blockchain-poseidon2 = { git = "https://github.com/logos-blockchain/logos-blockchain.git", tag = "0.4.0" }
+# Bedrock's Poseidon2 permutation, at the revision Bedrock 0.4.0 pins.
+jf-poseidon2 = { git = "https://github.com/EspressoSystems/jellyfish.git", rev = "8d80230358e900f8d63765a937f63f4978ca1daa", default-features = false, features = ["bn254"] }
 
-referral_core = { path = "programs/referral/core" }
-referral_program = { path = "programs/referral" }
-referral_methods = { path = "programs/referral/methods", features = ["artifacts"] }
-uplink_wallet = { path = "wallet" }
+participation_core = { path = "programs/participation/core" }
+participation_program = { path = "programs/participation" }
+participation_methods = { path = "programs/participation/methods", features = ["artifacts"] }
+participation_oracle = { path = "oracle" }
+participation_wallet = { path = "wallet" }
 
 anyhow = "1.0.98"
+ark-bn254 = { version = "0.5", default-features = false, features = ["scalar_field"] }
+ark-ff = { version = "0.5", default-features = false }
 borsh = "1.5.7"
+clap = { version = "4.5.42", features = ["derive", "env"] }
 ed25519-dalek = { version = "2.2.0", default-features = false }
 hex = "0.4.3"
-jsonrpsee = "0.26.0"
+risc0-bigint2 = { version = "1.4", features = ["unstable"] }
 rand = { version = "0.8.5", features = ["std", "std_rng", "getrandom"] }
-risc0-zkvm = { version = "3.0.5", default-features = false, features = ['std'] }
-serde = { version = "1.0.60", default-features = false, features = ["derive"] }
-serde_json = "1.0.81"
-sha2 = "0.10.8"
-tempfile = "3.14.0"
+risc0-zkvm = { version = "3.1.0", default-features = false, features = ['std'] }
 tokio = { version = "1.50", features = ["macros", "rt-multi-thread"] }
 
 [workspace.lints.rust]
@@ -204,10 +202,11 @@ debug = "line-tables-only"
 [profile.test]
 debug = "line-tables-only"
 
-# Patches do not propagate from LEZ's workspace, so the ones uplink relies on are repeated here.
+# Patches do not propagate from LEZ's workspace, so the ones this workspace relies on are repeated
+# here, kept in step with the pinned LEZ release.
 [patch.crates-io]
 # Keccak speedup for in-guest ML-KEM.
 keccak = { git = "https://github.com/logos-blockchain/sponges", rev = "3a56e99771beedf04946eab21a4a62adc2951377" }
-# Ed25519 acceleration in the guest: participant authorizations are verified in the zkVM.
+# Ed25519 acceleration in the guest: oracle signatures are verified in the zkVM.
 curve25519-dalek = { git = "https://github.com/risc0/curve25519-dalek", rev = "385adda1fa3b66d9aaa8b8fcc99ddc324d33ba32" }
 crypto-bigint = { git = "https://github.com/risc0/RustCrypto-crypto-bigint", rev = "3ab63a6f1048833f7047d5a50532e4a4cc789384" }

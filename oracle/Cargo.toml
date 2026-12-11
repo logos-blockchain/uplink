@@ -1,0 +1,24 @@
+[package]
+name = "participation_oracle"
+version = "0.1.0"
+edition = "2024"
+license = { workspace = true }
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "participation-oracle"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+borsh.workspace = true
+clap.workspace = true
+common.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+lee.workspace = true
+participation_core.workspace = true
+tokio.workspace = true
+wallet.workspace = true

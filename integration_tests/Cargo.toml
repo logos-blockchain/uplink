@@ -1,24 +1,23 @@
 [package]
-name = "uplink_integration_tests"
+name = "participation_integration_tests"
 version = "0.1.0"
 edition = "2024"
 license = { workspace = true }
-publish = false
 
 [lints]
 workspace = true
 
-[dev-dependencies]
-integration_tests.workspace = true
-key_protocol.workspace = true
-lee.workspace = true
-program_loader_core.workspace = true
-referral_core.workspace = true
-referral_methods.workspace = true
-testnet_initial_state.workspace = true
-uplink_wallet.workspace = true
-wallet.workspace = true
-
+[dependencies]
 anyhow.workspace = true
-common.workspace = true
+borsh.workspace = true
+ed25519-dalek.workspace = true
+lee.workspace = true
+lez_integration_tests.workspace = true
+participation_core.workspace = true
+participation_methods.workspace = true
+participation_oracle.workspace = true
+participation_wallet.workspace = true
+program_loader_core.workspace = true
+sequencer_service_rpc = { workspace = true, features = ["client"] }
 tokio.workspace = true
+wallet.workspace = true

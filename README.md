@@ -1,119 +1,91 @@
 # Uplink
 
-The node referral program for the Logos Execution Zone (LEZ).
+The participation program for the Logos Execution Zone (LEZ).
 
-Nodes register under the node that referred them. Each epoch an oracle publishes which nodes were
-active, and every participant earns a point for each active node it referred directly. Points earned
-lower in the tree are forwarded upward as credits. A participant can cash its points out into a
-public receipt that only it can link to its node.
+A node operator earns one point for each block it produced in a period. Every block carries a
+voucher commitment; an oracle publishes a Merkle root of each period's commitments, and the operator
+claims privately by opening its vouchers against that root. Points accumulate per period in the
+operator's own private account, and are redeemed at the end of the testnet.
 
-## Epochs and claims
+## How a claim works
 
-Each publication is archived when it is published: the epoch's active-set digest is written once to
-its own account, `epoch_account(uplink_account, epoch)`, and never changes. Epochs must increase, and each
-is published once, so the oracle cannot correct a publication.
+| Actor | Account | Visibility | Holds |
+|---|---|---|---|
+| Period | PDA of the period | public | the period's root, leaf count and revision |
+| Nullifier | PDA of a voucher's nullifier | public | that the voucher was claimed |
+| Participant | the operator's private account | private | points per period |
 
-A claim settles one or more published epochs in increasing order, each against its archived
-publication, so a participant that claims late is still paid for every epoch it was active in. In
-each epoch it earns the credits earned in it, and settles the epoch for every child not yet settled
-for it, earning a point for each of those active in it. The total is forwarded to its referrer if
-the referrer was active in that epoch. A participant keeps, per child, the epochs settled for it as
-merged ranges, so epochs can be claimed in any order and none pays a child twice.
+1. **The oracle publishes a period.** It builds a SHA-256 Merkle tree of the period's voucher
+   commitments and signs its root; anyone submits it. The program holds the oracle's Ed25519 public
+   key. A fix replaces the root under the next revision, which the signature covers, so an earlier
+   publication can't be resent to undo it.
+2. **The operator claims.** In one privacy-preserving transaction, the participant opens each voucher
+   (`Poseidon2(REWARD_VOUCHER, secret)` over BN254, as Bedrock computes it), checks it against the
+   period's root, adds a point per voucher to its own state, and sends the period actor only the
+   vouchers' nullifiers. The participant is presented blinded, so the public side never sees who
+   claimed.
+3. **Each voucher is spent once.** The period actor checks the root is current and spends each
+   nullifier, a new PDA that refuses a second spend. The nullifier is domain-separated from
+   Bedrock's own, so a claim here can't be linked to the Bedrock reward claim.
+4. **Claims have a deadline.** Period k's vouchers can be claimed during periods k + 1 and k + 2
+   (`CLAIM_PERIODS` = 3). Periods are published in order, after they end, so publishing period
+   k + 2 closes period k: no more claims, and no more fixes.
 
-Registration records the registry's current epoch, and a child counts from the epoch it registered
-in: the epochs before it count as settled. Since every child registers after its referrer, nobody
-earns anything for an epoch before they registered. The wallet reads past active sets from the
-indexer and checks each against its archived digest, claims epochs oldest first, and batches a
-catch-up into claims of at most 16 epochs and 2,048 active-set entries, about 2,200 guest cycles
-each.
-
-## The oracle
-
-The oracle publishes the blend network's membership. `uplink oracle --node <URL>` runs alongside a
-Logos blockchain node, reads its SDP snapshot, the Blend declarations active in the current chain
-epoch, and publishes their providers as that epoch's active nodes. Each node is named by its Ed25519 provider
-key, the same key that signs its registration. Uplink epoch `e` is chain epoch `e`, so anyone can
-check a publication against the chain.
-
-An epoch is published only once the node's last irreversible block is inside it: the ledger fixes an
-epoch's snapshot when the epoch begins, so from then on no reorg can change it. The oracle checks
-the node every few seconds and publishes each epoch once; a publication that is not included is
-sent again after a minute, and the chain rejects a second publication of an epoch. An epoch the
-oracle never publishes is skipped, and claims skip it too. `--once` checks a single time and exits.
-
-```sh
-uplink --program <ID> oracle --node http://localhost:8080
-```
-
-## Devnet
-
-`devnet/` runs the whole flow locally: four blockchain nodes with no blend nodes at genesis, a LEZ
-sequencer and indexer, the oracle, recipes for each operator action, and a terminal dashboard. See
-[devnet/README.md](devnet/README.md).
+[`docs/actors_and_workflow.md`](docs/actors_and_workflow.md) gives each actor's code and every
+workflow; [`docs/implementation_plan.md`](docs/implementation_plan.md) the plan it was built to.
 
 ## Layout
 
 | Path | Crate | What it holds |
 |---|---|---|
-| `programs/referral/core` | `referral_core` | Contract types and reward logic, shared by the program and the wallet |
-| `programs/referral` | `referral_program` | The program's `plan` and `apply`, and their unit tests |
-| `programs/referral/methods` | `referral_methods` | The guest entry point, and the built binary packed as a `Program` |
-| `artifacts/programs/referral` | | The reproducibly built guest binary |
-| `wallet` | `uplink_wallet` | Building and submitting referral operations through the LEZ wallet |
-| `integration_tests` | `uplink_integration_tests` | End-to-end tests through real wallets |
+| `programs/participation/core` | `participation_core` | Types, derivations, the voucher opening and accelerated Poseidon2, the Merkle tree, the oracle signature |
+| `programs/participation` | `participation_program` | The actors' handlers, with unit, runtime and cycle tests |
+| `programs/participation/methods` | `participation_methods` | The guest entry point, and the built binary packed as a `Program` |
+| `artifacts/programs/participation` | | The reproducibly built guest binary |
+| `oracle` | `participation_oracle` | Publishing and fixing period roots, and its CLI |
+| `wallet` | `participation_wallet` | Claiming through the LEZ wallet, in batches, and reading points |
+| `integration_tests` | `participation_integration_tests` | End-to-end tests against a sequencer and a Bedrock node |
+| `tools/prove_bench` | `prove_bench` | Proves a claim of 1 to 16 vouchers for real and reports its cost |
 
-LEZ crates are pinned to one release (`v0.3.1`) in the workspace `Cargo.toml`. Every LEZ crate must
-come from the same tag.
+LEZ crates are pinned to one release (`v0.4.1`). Every LEZ crate must come from the same tag.
 
 ## Building
 
 The guest binary is committed, so a normal build does not need Docker. After changing the program or
-its dependencies, rebuild it:
+its dependencies, rebuild it, and check it reproduces:
 
 ```sh
 just build-artifacts
+just check-artifacts
 ```
 
 ## Testing
 
 ```sh
-just test-unit             # program, core and wallet unit tests
+just test-unit             # core, program (handlers, runtime, cycles), oracle and wallet
 just resolve-bedrock-node  # once per LEZ version: the end-to-end tests run a Bedrock node in Docker
 just test                  # everything, including the end-to-end tests
 ```
 
 Tests always run with `RISC0_DEV_MODE=1`, so they execute the guest without proving.
 
-## Wallet state
+## Cost
 
-`uplink_wallet` uses the user's LEZ wallet for keys, accounts and sync, and keeps its own state in
-`referral.json` next to the wallet's storage: pending registrations, invitations, submitted operations
-and the past publications it has read from the indexer. It never stores a receipt secret.
-
-## Cash-out receipts
-
-A cash-out burns the participant's whole balance into a public receipt account that only the node's
-operator can link to the node. The link is a blinding factor derived from a receipt secret, which the
-operator derives once from the node's Ed25519 secret key (its 32-byte seed) and hands to the
-participant's wallet:
-
-```text
-receipt_secret     = SHA256("Uplink/ReceiptSecret/v1\0"  || node_secret)
-blinding_factor(i) = SHA256("Uplink/BlindingFactor/v1\0" || receipt_secret
-                            || uplink_account || participant || i as 8 little-endian bytes)
-receipt(i)         = public PDA of uplink_account with seed
-                     SHA256("Uplink/CashOut/v1\0" || node || blinding_factor(i))
-```
-
-The tags end in a zero byte, and every account and node is its 32 raw bytes. The program sees only
-the blinding factor; neither secret leaves the operator and the wallet. To be paid, a holder reveals a
-receipt's opening: the node and its blinding factor. After losing a device, the operator derives the
-receipt secret again from the node key, and the wallet finds every receipt from it and the chain.
+A one-voucher claim proves in about 6 minutes on a laptop CPU (an i7-1270P, 9.3 GiB peak), and an
+8-voucher claim in about 10: LEZ's privacy circuit, one 2^20 segment, is most of a small claim's
+cost, and each further voucher adds about 130k guest cycles. `MAX_CLAIM_VOUCHERS` is 16.
+[`docs/cycles.md`](docs/cycles.md) has the measurements. To prove a claim of N vouchers on another
+machine (several GB of memory, minutes of CPU):
 
 ```sh
-uplink derive-receipt-secret --node-key-file node.key --out receipt.secret
-uplink --program <ID> cash-out --participant <ID> --receipt-secret-file receipt.secret
+cargo build --release -p prove_bench -j 4
+target/release/prove_bench N
 ```
 
-`referral_core::blinding_factor` and `uplink_wallet::receipt_secret` pin both derivations with test
-vectors.
+## Not yet here
+
+- **Redemption** at the end of the testnet, and the payout it feeds.
+- **Commitments from Bedrock:** the oracle reads a period's commitments from a file, not yet from
+  finalized block headers.
+- **A devnet and an operator CLI**, in place of the referral program's.
+- **The oracle key** is a development key.
