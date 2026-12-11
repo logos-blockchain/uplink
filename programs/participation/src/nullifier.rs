@@ -9,11 +9,7 @@ pub fn spend(input: &ReceiveInput, period: Period) -> Response {
         "only a period actor spends a nullifier"
     );
     // Not `write_once`: it accepts identical data, which would let a voucher be claimed again.
-    assert!(
-        input.pre_state.is_empty(),
-        "voucher already claimed: {}",
-        input.receiver.account_id
-    );
+    assert!(input.pre_state.is_empty(), "voucher already claimed");
     Response::set_state(encode(&Spent { period }))
 }
 

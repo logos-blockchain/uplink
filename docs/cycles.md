@@ -6,10 +6,10 @@ User cycles of the built guest, run directly in the RISC Zero executor as LEE ru
 
 | `ProveClaim` | User cycles | Segments | Proved cycles |
 | --- | ---: | ---: | ---: |
-| 1 voucher | 144,852 | 1 | 262,144 |
-| 4 vouchers | 535,718 | 1 | 1,048,576 |
-| 8 vouchers | 1,055,642 | 2 | 1,310,720 |
-| 16 vouchers (`MAX_CLAIM_VOUCHERS`) | 2,099,904 | 3 | 2,359,296 |
+| 1 voucher | 144,900 | 1 | 262,144 |
+| 4 vouchers | 535,766 | 1 | 1,048,576 |
+| 8 vouchers | 1,055,690 | 2 | 1,310,720 |
+| 16 vouchers (`MAX_CLAIM_VOUCHERS`) | 2,099,952 | 3 | 2,359,296 |
 
 A voucher costs about 130k cycles: its opening (one Poseidon2 permutation, about 100k), its 20-level Merkle path and leaf (21 SHA-256 compressions), its nullifier, and decoding. The opening runs Bedrock's Poseidon2 with its constants built at compile time and its multiplications through RISC Zero's `modmul_256` (124 cycles each, against 1,491 for `ark-ff`'s); additions stay in software (about 120 cycles).
 
@@ -17,11 +17,11 @@ The public part of a claim, which the sequencer runs and nothing proves:
 
 | Delivery | Cycles |
 | --- | ---: |
-| Period `Claim`, 1 nullifier | 19,134 |
-| Period `Claim`, 16 nullifiers | 99,676 |
+| Period `Claim`, 1 nullifier | 19,092 |
+| Period `Claim`, 16 nullifiers | 100,324 |
 | `Spend`, each | 9,380 |
-| Public part of a 16-voucher claim | 249,756 |
-| `Publish` (Ed25519 verification, and on a first publication two messages to earlier periods) | 942,461 |
+| Public part of a 16-voucher claim | 250,404 |
+| `Publish` (Ed25519 verification, and on a first publication two messages to earlier periods) | 942,507 |
 
 The tests require a full claim's private and public parts, and a publication, each to fit in a quarter of LEE's default 32M-cycle budget.
 
