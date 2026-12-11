@@ -1,11 +1,12 @@
 //! Claims and points through the LEZ wallet.
 //!
 //! The wallet is given each voucher's secret and Merkle path, and the root and leaf count they were
-//! built for; how it gets them is outside this crate. It never looks up a nullifier on its own: a
-//! voucher already claimed elsewhere makes its batch fail, and the wallet narrows the batch down by
-//! halves to find it. That failure is usually local (proving runs the public part against the
-//! state the wallet reads to build the transaction), and a charged revert only when the voucher is
-//! claimed between that read and inclusion.
+//! built for; how it gets them is outside this crate. It checks every opening before proving any,
+//! so a batch fails only on a voucher already claimed, or the period changing under it. It never
+//! looks up a nullifier on its own: a voucher already claimed elsewhere makes its batch fail, and
+//! the wallet narrows the batch down by halves to find it. That failure is usually local (proving
+//! runs the public part against the state the wallet reads to build the transaction), and a charged
+//! revert only when the voucher is claimed between that read and inclusion.
 
 use std::{
     collections::BTreeSet,
@@ -14,8 +15,8 @@ use std::{
 
 use anyhow::{Context as _, Result, bail, ensure};
 use participation_core::{
-    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Nullifier, Opening, Period, PeriodState,
-    voucher::nullifier,
+    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Nullifier, Opening, Period, PeriodState, merkle,
+    voucher::{nullifier, voucher_commitment},
 };
 
 pub mod lez;
@@ -50,11 +51,14 @@ impl ClaimedRecord {
         self.nullifiers.contains(nf)
     }
 
-    /// Adds `nullifiers` and writes the record.
+    /// Adds `nullifiers` and writes the record, replacing the file whole.
     pub fn add(&mut self, nullifiers: impl IntoIterator<Item = Nullifier>) -> Result<()> {
         self.nullifiers.extend(nullifiers);
-        std::fs::write(&self.path, borsh::to_vec(&self.nullifiers)?)
-            .with_context(|| format!("failed to write {}", self.path.display()))
+        let staged = self.path.with_extension("tmp");
+        std::fs::write(&staged, borsh::to_vec(&self.nullifiers)?)
+            .with_context(|| format!("failed to write {}", staged.display()))?;
+        std::fs::rename(&staged, &self.path)
+            .with_context(|| format!("failed to replace {}", self.path.display()))
     }
 }
 
@@ -91,8 +95,10 @@ pub struct ClaimReport {
     pub batches: usize,
 }
 
-/// Claims `openings` of `period` under `root`: drops those in the record, splits the rest into
-/// batches of `MAX_CLAIM_VOUCHERS`, and submits them one at a time.
+/// Claims `openings` of `period` under `root`, in batches of `MAX_CLAIM_VOUCHERS`.
+///
+/// Refuses them all if any doesn't open a voucher under `root`; drops repeats and those in the
+/// record, and submits the rest one batch at a time.
 pub async fn claim(
     backend: &mut impl ClaimBackend,
     record: &mut ClaimedRecord,
@@ -102,6 +108,7 @@ pub async fn claim(
     openings: Vec<Opening>,
 ) -> Result<ClaimReport> {
     ensure_current(backend, period, root, leaf_count).await?;
+    let openings = checked(openings, period, root, leaf_count)?;
     let mut report = ClaimReport::default();
     let (recorded, fresh): (Vec<Opening>, Vec<Opening>) = openings
         .into_iter()
@@ -133,6 +140,31 @@ pub async fn claim(
         pending.push(first.to_vec());
     }
     Ok(report)
+}
+
+/// `openings` without repeats, each checked to open a voucher of `period` under `root`.
+fn checked(
+    openings: Vec<Opening>,
+    period: Period,
+    root: MerkleNode,
+    leaf_count: MerkleIndex,
+) -> Result<Vec<Opening>> {
+    let mut seen = BTreeSet::new();
+    let mut unique = Vec::with_capacity(openings.len());
+    for opening in openings {
+        let index = opening.path.index;
+        let cm = voucher_commitment(&opening.secret).with_context(|| {
+            format!("the secret for leaf {index} is not a canonical field element")
+        })?;
+        ensure!(
+            merkle::verify(&root, leaf_count, &cm, &opening.path),
+            "the voucher at leaf {index} is not in period {period}'s tree"
+        );
+        if seen.insert(nullifier(&opening.secret)) {
+            unique.push(opening);
+        }
+    }
+    Ok(unique)
 }
 
 async fn ensure_current(
@@ -354,6 +386,50 @@ mod tests {
         assert_eq!(fake.submitted, vec![8, 4, 4, 2, 1, 1, 2]);
         assert!(setup.record.contains(&elsewhere));
         assert_eq!(fake.spent.len(), 8);
+    }
+
+    #[tokio::test]
+    async fn a_voucher_outside_the_tree_stops_the_claim_before_proving() {
+        let mut setup = setup(4, "outside");
+        let mut fake = fake(&setup.tree);
+        setup.openings[2].path = setup.tree.path(1);
+        let error = run(&mut fake, &mut setup).await.unwrap_err();
+        assert!(
+            error.to_string().contains("not in period 3's tree"),
+            "{error}"
+        );
+        assert!(fake.submitted.is_empty());
+        assert!(!setup.record.contains(&nullifier(&setup.openings[2].secret)));
+    }
+
+    #[tokio::test]
+    async fn a_non_canonical_secret_stops_the_claim_before_proving() {
+        let mut setup = setup(4, "noncanonical");
+        let mut fake = fake(&setup.tree);
+        setup.openings[0].secret = VoucherSecret([0xff; 32]);
+        let error = run(&mut fake, &mut setup).await.unwrap_err();
+        assert!(
+            error.to_string().contains("not a canonical field element"),
+            "{error}"
+        );
+        assert!(fake.submitted.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_repeated_voucher_is_claimed_once() {
+        let mut setup = setup(4, "repeated");
+        let mut fake = fake(&setup.tree);
+        setup.openings.push(setup.openings[1].clone());
+        let report = run(&mut fake, &mut setup).await.unwrap();
+        assert_eq!(fake.submitted, vec![4]);
+        assert_eq!(
+            report,
+            ClaimReport {
+                claimed: 4,
+                batches: 1,
+                ..ClaimReport::default()
+            }
+        );
     }
 
     #[tokio::test]
