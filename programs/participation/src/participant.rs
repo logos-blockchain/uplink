@@ -1,11 +1,14 @@
 //! The participant actor: the user's private account, opening vouchers and keeping points.
 //!
-//! It can't tell whether it runs privately: a wallet must only send it `ProveClaim` in a
-//! privacy-preserving transaction rooted at a private account.
+//! It can't tell whether it runs privately: a wallet must only send it `ProveClaim` or `Redeem` in
+//! a privacy-preserving transaction rooted at a private account.
 
 use std::collections::BTreeSet;
 
-use lee_core::program::{ReceiveInput, Response, SyncMessage};
+use lee_core::{
+    account::{AccountId, Actor},
+    program::{ReceiveInput, Response, SyncMessage},
+};
 use participation_core::{
     MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Message, Opening, ParticipationState, Period,
     Points,
@@ -65,9 +68,33 @@ pub fn prove_claim(
     ))
 }
 
+/// Moves `points` of the participant's redeemable points to `recipient`, which must have signed.
+pub fn redeem(input: &ReceiveInput, recipient: AccountId, points: u64) -> Response {
+    assert!(input.from.is_none(), "a redemption is only called directly");
+    assert!(
+        input.is_authorized(),
+        "the participant account's owner must authorize the redemption"
+    );
+    assert!(points > 0, "a redemption moves at least one point");
+
+    let mut state: ParticipationState = decode(&input.pre_state).unwrap_or_default();
+    let redeemable = state.redeemable();
+    assert!(
+        points <= redeemable,
+        "only {redeemable} points are left to redeem"
+    );
+    state.redeemed = state
+        .redeemed
+        .checked_add(points)
+        .expect("redeemed points fit in u64");
+
+    let to = Actor::new(recipient, input.receiver.program_account_id);
+    Response::set_state(encode(&state))
+        .send(SyncMessage::new(to, &Message::Credit { points }).with_grants([to]))
+}
+
 #[cfg(test)]
 mod tests {
-    use lee_core::account::{AccountId, Actor};
     use participation_core::{Nullifier, VoucherSecret, merkle::MerkleTree};
 
     use super::*;
@@ -77,6 +104,7 @@ mod tests {
     };
 
     const PERIOD: Period = 3;
+    const RECIPIENT: AccountId = AccountId::new([7; 32]);
 
     fn participant() -> Actor {
         Actor::new(AccountId::new([4; 32]), PROGRAM)
@@ -140,6 +168,7 @@ mod tests {
         let tree = tree(&secrets);
         let before = ParticipationState {
             points: [(PERIOD - 1, 7)].into(),
+            redeemed: 0,
         };
         let response = prove(&tree, openings(&tree, &secrets, &[1]), &encode(&before));
         assert_eq!(
@@ -200,6 +229,7 @@ mod tests {
         let tree = tree(&secrets);
         let full = ParticipationState {
             points: [(PERIOD, Points::MAX)].into(),
+            redeemed: 0,
         };
         let _response = prove(&tree, openings(&tree, &secrets, &[0]), &encode(&full));
     }
@@ -230,6 +260,94 @@ mod tests {
             openings: openings(&tree, &secrets, &[0]),
         };
         let mut input = deliver_authorized(participant(), &[], &message);
+        input.from = Some(participant());
+        let _response = handle(&input, message);
+    }
+
+    fn earned(redeemed: u64) -> Vec<u8> {
+        encode(&ParticipationState {
+            points: [(PERIOD - 1, 3), (PERIOD, 4)].into(),
+            redeemed,
+        })
+    }
+
+    fn redeem(points: u64, pre_state: &[u8]) -> Response {
+        let message = Message::Redeem {
+            recipient: RECIPIENT,
+            points,
+        };
+        handle(
+            &deliver_authorized(participant(), pre_state, &message),
+            message,
+        )
+    }
+
+    #[test]
+    fn a_redemption_records_the_points_and_credits_the_recipient() {
+        let response = redeem(5, &earned(1));
+
+        assert_eq!(
+            points(&response),
+            ParticipationState {
+                points: [(PERIOD - 1, 3), (PERIOD, 4)].into(),
+                redeemed: 6,
+            }
+        );
+        let [sent] = response.sync_messages.as_slice() else {
+            panic!("one message to the recipient")
+        };
+        let to = Actor::new(RECIPIENT, PROGRAM);
+        assert_eq!(sent.to, to);
+        assert_eq!(sent.grants, [to].into());
+        assert!(sent.pda_seeds.is_empty());
+        assert_eq!(
+            borsh::from_slice::<Message>(&sent.message).unwrap(),
+            Message::Credit { points: 5 }
+        );
+    }
+
+    #[test]
+    fn every_point_left_can_be_redeemed() {
+        let response = redeem(7, &earned(0));
+        assert_eq!(points(&response).redeemable(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "only 6 points are left to redeem")]
+    fn redeeming_more_than_is_left_fails() {
+        let _response = redeem(7, &earned(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "only 0 points are left to redeem")]
+    fn a_participant_without_points_cannot_redeem() {
+        let _response = redeem(1, &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a redemption moves at least one point")]
+    fn redeeming_nothing_fails() {
+        let _response = redeem(0, &earned(0));
+    }
+
+    #[test]
+    #[should_panic(expected = "the participant account's owner must authorize the redemption")]
+    fn an_unauthorized_redemption_fails() {
+        let message = Message::Redeem {
+            recipient: RECIPIENT,
+            points: 1,
+        };
+        let _response = handle(&deliver(participant(), None, &earned(0), &message), message);
+    }
+
+    #[test]
+    #[should_panic(expected = "a redemption is only called directly")]
+    fn a_relayed_redemption_fails() {
+        let message = Message::Redeem {
+            recipient: RECIPIENT,
+            points: 1,
+        };
+        let mut input = deliver_authorized(participant(), &earned(0), &message);
         input.from = Some(participant());
         let _response = handle(&input, message);
     }

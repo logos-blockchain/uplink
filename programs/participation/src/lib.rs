@@ -6,6 +6,7 @@ use participation_core::Message;
 mod nullifier;
 mod participant;
 mod period;
+mod recipient;
 #[cfg(test)]
 mod test_support;
 
@@ -33,5 +34,7 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
         Message::Spend { period } => nullifier::spend(input, period),
         Message::ConfirmPublished { period } => period::confirm_published(input, period),
         Message::Close { period } => period::close(input, period),
+        Message::Redeem { recipient, points } => participant::redeem(input, recipient, points),
+        Message::Credit { points } => recipient::credit(input, points),
     }
 }
