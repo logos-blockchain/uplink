@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use borsh::{BorshDeserialize, BorshSerialize};
+use lee_core::account::AccountId;
 
 pub mod actors;
 pub mod merkle;
@@ -85,6 +86,10 @@ pub enum Message {
     ConfirmPublished { period: Period },
     /// Period → the period whose claims its first publication closes.
     Close { period: Period },
+    /// Wallet → participant, as a private root call.
+    Redeem { recipient: AccountId, points: u64 },
+    /// Participant → the recipient's actor, crossing to public, carrying the recipient's grant.
+    Credit { points: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -105,6 +110,26 @@ pub struct Spent {
 #[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct ParticipationState {
     pub points: BTreeMap<Period, Points>,
+    /// Points redeemed to public accounts, out of every period's.
+    pub redeemed: u64,
+}
+
+impl ParticipationState {
+    /// Points earned and not yet redeemed.
+    #[must_use]
+    pub fn redeemable(&self) -> u64 {
+        self.points
+            .values()
+            .map(|&points| u64::from(points))
+            .sum::<u64>()
+            .saturating_sub(self.redeemed)
+    }
+}
+
+/// The points redeemed to a public account, as its actor's state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct PublicPoints {
+    pub points: u64,
 }
 
 /// Decodes an actor's state; `None` when empty. Panics on state that doesn't decode exactly.
@@ -233,6 +258,17 @@ mod tests {
                 Message::Close { period: 3 },
                 layout(5, &[&3_u32.to_le_bytes()]),
             ),
+            (
+                Message::Redeem {
+                    recipient: AccountId::new([2; 32]),
+                    points: 9,
+                },
+                layout(6, &[&[2; 32], &9_u64.to_le_bytes()]),
+            ),
+            (
+                Message::Credit { points: 9 },
+                layout(7, &[&9_u64.to_le_bytes()]),
+            ),
         ];
         for (message, expected) in cases {
             assert_eq!(encode(&message), expected, "{message:?}");
@@ -259,9 +295,20 @@ mod tests {
     fn state_round_trips_and_empty_state_is_absent() {
         let state = ParticipationState {
             points: BTreeMap::from([(1, 4), (3, 2)]),
+            redeemed: 5,
         };
         assert_eq!(decode::<ParticipationState>(&encode(&state)), Some(state));
         assert_eq!(decode::<ParticipationState>(&[]), None);
+    }
+
+    #[test]
+    fn redeemable_points_are_every_periods_less_those_redeemed() {
+        let state = ParticipationState {
+            points: BTreeMap::from([(1, 4), (3, Points::MAX)]),
+            redeemed: 5,
+        };
+        assert_eq!(state.redeemable(), u64::from(Points::MAX) - 1);
+        assert_eq!(ParticipationState::default().redeemable(), 0);
     }
 
     #[test]
