@@ -11,6 +11,10 @@ workspace = true
 name = "participation-oracle"
 path = "src/main.rs"
 
+[features]
+# Executes guests in-process instead of spawning `r0vm`, for an image that ships without it.
+prove = ["lee/prove"]
+
 [dependencies]
 anyhow.workspace = true
 borsh.workspace = true

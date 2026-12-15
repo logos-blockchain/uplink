@@ -1,0 +1,124 @@
+# The participation devnet: four Logos blockchain nodes, a LEZ sequencer and the oracle.
+# Run from the repository root as `just devnet <recipe>`; see devnet/README.md for the flow.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set quiet
+
+state := source_directory() / "state"
+compose := "docker compose -f " + source_directory() / "compose.yml"
+root := source_directory() / ".."
+self := just_executable() + " --justfile " + source_file() + " --working-directory " + source_directory()
+
+# How long a period lasts, in seconds. The oracle and every claim must agree on it.
+period_secs := env("PERIOD_SECS", "60")
+
+devnet_tool := "RISC0_DEV_MODE=1 cargo run -q --release --manifest-path " + root / "Cargo.toml" + " -p participation_devnet --"
+# What every `participation` call runs with: dev-mode proofs, node-0 and the program's schedule.
+participation := "RISC0_DEV_MODE=1 BEDROCK_NODE=http://127.0.0.1:18080 PARTICIPATION_PERIOD_SECS=" + period_secs + " cargo run -q --release --manifest-path " + root / "Cargo.toml" + " -p participation_cli --"
+
+default:
+    @{{self}} --list
+
+# Build the devnet's images: the node, the LEZ sequencer and the oracle.
+build:
+    {{compose}} build
+
+# Write a fresh genesis, the sequencer's home and the actors' wallets under state/.
+init:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -e "{{state}}" ]; then echo "{{state}} exists; run \`just devnet reset\` first" >&2; exit 1; fi
+    mkdir -p "{{state}}/config"
+    for dir in node-0 node-1 node-2 node-3; do mkdir -p "{{state}}/data/$dir"; done
+    docker run --rm --entrypoint devnet_config -v "{{state}}/config:/out" participation-devnet/blockchain --out /out
+    {{devnet_tool}} init --state "{{state}}"
+
+# Start the devnet, deploy the participation program and start the oracle. Runs `init` the first time.
+up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -e "{{state}}" ] || {{self}} init
+    {{compose}} up -d node-0 node-1 node-2 node-3 sequencer
+    {{devnet_tool}} deploy --state "{{state}}" \
+        | grep -v -e '^Transaction data is' -e '^Stored persistent accounts' || true
+    PERIOD_SECS={{period_secs}} {{compose}} up -d oracle
+    echo "Periods last {{period_secs}}s; the oracle publishes each once node-0 finalizes it: \`just devnet logs\`"
+
+# Stop the devnet, keeping its state.
+down:
+    {{compose}} down
+
+# Stop the devnet and delete its state: chain data, configs and wallets.
+reset:
+    {{compose}} down --remove-orphans
+    rm -rf "{{state}}"
+
+# Follow a service's logs: node-0..3, sequencer or oracle.
+logs service="oracle":
+    {{compose}} logs -f {{service}}
+
+# The services and their health.
+ps:
+    {{compose}} ps
+
+# Each node's height, slot and last irreversible block.
+nodes:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for n in 0 1 2 3; do
+        printf "node-%s: " "$n"
+        curl -sf "http://127.0.0.1:1808$n/cryptarchia/info" \
+            | jq -c '(.cryptarchia_info // .) | {height, slot, lib_slot}' || echo "down"
+    done
+
+# The published periods: revision, root and voucher count, as the oracle sees them.
+periods:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    period=0
+    while out="$(LEE_WALLET_HOME_DIR="{{state}}/wallets/deployer" RISC0_DEV_MODE=1 \
+        cargo run -q --release --manifest-path "{{root}}/Cargo.toml" -p participation_oracle -- \
+        --program "$(cat "{{state}}/program")" show "$period")"; do
+        echo "$out"
+        case "$out" in *"is not published"*) break ;; esac
+        period=$((period + 1))
+    done
+
+# ---- The participation flow, acting as node N's operator ----
+
+# Node N's private participant account, created in its operator's wallet the first time.
+participant n:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    file="{{state}}/wallets/node-{{n}}/participant"
+    if [ ! -s "$file" ]; then
+        LEE_WALLET_HOME_DIR="{{state}}/wallets/node-{{n}}" \
+            {{participation}} --program "$(cat "{{state}}/program")" new-participant | tail -n1 > "$file"
+    fi
+    cat "$file"
+
+# Each published period, and how many of its vouchers node N's voucher master key finds.
+vouchers n:
+    LEE_WALLET_HOME_DIR="{{state}}/wallets/node-{{n}}" \
+        {{participation}} --program "$(cat "{{state}}/program")" vouchers \
+        --voucher-key-file "{{state}}/config/node-{{n}}/voucher_master_key" \
+        --start-slot "$(cat "{{state}}/start_slot")"
+
+# Claim node N's vouchers in every open period, paying fees from its operator's public account.
+claim n:
+    LEE_WALLET_HOME_DIR="{{state}}/wallets/node-{{n}}" \
+        {{participation}} --program "$(cat "{{state}}/program")" claim \
+        --voucher-key-file "{{state}}/config/node-{{n}}/voucher_master_key" \
+        --start-slot "$(cat "{{state}}/start_slot")" \
+        --participant "$({{self}} participant {{n}})" \
+        --payer "$(cat "{{state}}/wallets/node-{{n}}/account")"
+
+# Node N's points, per period.
+points n:
+    LEE_WALLET_HOME_DIR="{{state}}/wallets/node-{{n}}" \
+        {{participation}} --program "$(cat "{{state}}/program")" points \
+        --participant "$({{self}} participant {{n}})"
+
+# Run a LEZ wallet command as an actor: deployer, oracle or node-N.
+wallet actor *args:
+    LEE_WALLET_HOME_DIR="{{state}}/wallets/{{actor}}" {{devnet_tool}} wallet {{args}}

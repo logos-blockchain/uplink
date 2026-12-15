@@ -1009,20 +1009,20 @@ dependencies = [
  "flate2",
  "futures",
  "hex",
- "logos-blockchain-binary-codec",
+ "logos-blockchain-binary-codec 0.4.0",
  "logos-blockchain-blend-service",
- "logos-blockchain-chain-service",
- "logos-blockchain-common-http-client",
+ "logos-blockchain-chain-service 0.4.0",
+ "logos-blockchain-common-http-client 0.4.0",
  "logos-blockchain-config",
- "logos-blockchain-core",
- "logos-blockchain-http-api-common",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-http-api-common 0.4.0",
  "logos-blockchain-key-management-system-service",
- "logos-blockchain-libp2p",
- "logos-blockchain-network-service",
+ "logos-blockchain-libp2p 0.4.0",
+ "logos-blockchain-network-service 0.4.0",
  "logos-blockchain-node",
- "logos-blockchain-sdp-service",
+ "logos-blockchain-sdp-service 0.4.0",
  "logos-blockchain-tx-service",
- "logos-blockchain-utils",
+ "logos-blockchain-utils 0.4.0",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "serde",
@@ -1049,9 +1049,9 @@ version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "hex",
- "logos-blockchain-binary-codec",
+ "logos-blockchain-binary-codec 0.4.0",
  "logos-blockchain-key-management-system-service",
- "logos-blockchain-libp2p",
+ "logos-blockchain-libp2p 0.4.0",
  "num-bigint 0.4.8",
  "rand 0.8.8",
  "serde",
@@ -5557,21 +5557,21 @@ source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0
 dependencies = [
  "async-trait",
  "futures",
- "logos-blockchain-binary-codec",
+ "logos-blockchain-binary-codec 0.4.0",
  "logos-blockchain-blend-service",
- "logos-blockchain-chain-broadcast-service",
+ "logos-blockchain-chain-broadcast-service 0.4.0",
  "logos-blockchain-chain-leader-service",
- "logos-blockchain-chain-service",
- "logos-blockchain-core",
- "logos-blockchain-key-management-system-keys",
- "logos-blockchain-ledger",
- "logos-blockchain-libp2p",
- "logos-blockchain-log-targets",
- "logos-blockchain-network-service",
+ "logos-blockchain-chain-service 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-key-management-system-keys 0.4.0",
+ "logos-blockchain-ledger 0.4.0",
+ "logos-blockchain-libp2p 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-network-service 0.4.0",
  "logos-blockchain-pow-service",
- "logos-blockchain-sdp-service",
- "logos-blockchain-storage-service",
- "logos-blockchain-time-service",
+ "logos-blockchain-sdp-service 0.4.0",
+ "logos-blockchain-storage-service 0.4.0",
+ "logos-blockchain-time-service 0.4.0",
  "logos-blockchain-tx-service",
  "logos-blockchain-wallet-service",
  "overwatch",
@@ -5592,9 +5592,25 @@ dependencies = [
  "bytes",
  "hex",
  "indexmap 2.14.2",
- "logos-blockchain-binary-codec-macros",
- "logos-blockchain-groth16",
- "logos-blockchain-utils",
+ "logos-blockchain-binary-codec-macros 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-utils 0.4.0",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "logos-blockchain-binary-codec"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "bincode",
+ "bytes",
+ "hex",
+ "indexmap 2.14.2",
+ "logos-blockchain-binary-codec-macros 0.4.2",
+ "logos-blockchain-groth16 0.4.2",
+ "logos-blockchain-utils 0.4.2",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -5611,16 +5627,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "logos-blockchain-binary-codec-macros"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "hex",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "logos-blockchain-blend"
 version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
- "logos-blockchain-blend-crypto",
+ "logos-blockchain-blend-crypto 0.4.0",
  "logos-blockchain-blend-membership",
- "logos-blockchain-blend-message",
+ "logos-blockchain-blend-message 0.4.0",
  "logos-blockchain-blend-network",
  "logos-blockchain-blend-primitives",
- "logos-blockchain-blend-proofs",
+ "logos-blockchain-blend-proofs 0.4.0",
  "logos-blockchain-blend-provers",
  "logos-blockchain-blend-scheduling",
 ]
@@ -5631,9 +5658,24 @@ version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "blake2",
- "logos-blockchain-groth16",
- "logos-blockchain-poq",
- "logos-blockchain-poseidon2",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-poq 0.4.0",
+ "logos-blockchain-poseidon2 0.4.0",
+ "rand 0.8.8",
+ "rand_chacha 0.3.1",
+ "rs-merkle-tree",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "logos-blockchain-blend-crypto"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "blake2",
+ "logos-blockchain-groth16 0.4.2",
+ "logos-blockchain-poq 0.4.2",
+ "logos-blockchain-poseidon2 0.4.2",
  "rand 0.8.8",
  "rand_chacha 0.3.1",
  "rs-merkle-tree",
@@ -5645,7 +5687,7 @@ name = "logos-blockchain-blend-membership"
 version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
- "logos-blockchain-key-management-system-keys",
+ "logos-blockchain-key-management-system-keys 0.4.0",
  "multiaddr",
  "rand 0.8.8",
  "serde",
@@ -5660,15 +5702,42 @@ dependencies = [
  "educe 0.7.6",
  "hex",
  "itertools 0.14.0",
- "logos-blockchain-binary-codec",
- "logos-blockchain-blend-crypto",
- "logos-blockchain-blend-proofs",
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-groth16",
- "logos-blockchain-key-management-system-keys",
- "logos-blockchain-log-targets",
- "logos-blockchain-utils",
+ "logos-blockchain-binary-codec 0.4.0",
+ "logos-blockchain-blend-crypto 0.4.0",
+ "logos-blockchain-blend-proofs 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-key-management-system-keys 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-utils 0.4.0",
+ "rand 0.8.8",
+ "rand_chacha 0.3.1",
+ "serde",
+ "serde_with",
+ "thiserror 2.0.21",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "logos-blockchain-blend-message"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "blake2",
+ "educe 0.7.6",
+ "hex",
+ "itertools 0.14.0",
+ "logos-blockchain-binary-codec 0.4.2",
+ "logos-blockchain-blend-crypto 0.4.2",
+ "logos-blockchain-blend-proofs 0.4.2",
+ "logos-blockchain-core 0.4.2",
+ "logos-blockchain-cryptarchia-engine 0.4.2",
+ "logos-blockchain-groth16 0.4.2",
+ "logos-blockchain-key-management-system-keys 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-utils 0.4.2",
  "rand 0.8.8",
  "rand_chacha 0.3.1",
  "serde",
@@ -5689,13 +5758,13 @@ dependencies = [
  "hex",
  "libp2p",
  "logos-blockchain-blend-membership",
- "logos-blockchain-blend-message",
+ "logos-blockchain-blend-message 0.4.0",
  "logos-blockchain-blend-primitives",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-groth16",
- "logos-blockchain-libp2p",
- "logos-blockchain-log-targets",
- "logos-blockchain-utils",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-libp2p 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-utils 0.4.0",
  "tracing",
 ]
 
@@ -5716,13 +5785,35 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "generic-array 1.4.5",
  "hex",
- "logos-blockchain-binary-codec",
- "logos-blockchain-blend-crypto",
- "logos-blockchain-groth16",
- "logos-blockchain-pol",
- "logos-blockchain-poq",
- "logos-blockchain-poseidon2",
- "logos-blockchain-utils",
+ "logos-blockchain-binary-codec 0.4.0",
+ "logos-blockchain-blend-crypto 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-pol 0.4.0",
+ "logos-blockchain-poq 0.4.0",
+ "logos-blockchain-poseidon2 0.4.0",
+ "logos-blockchain-utils 0.4.0",
+ "num-bigint 0.4.8",
+ "rand 0.8.8",
+ "serde",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "logos-blockchain-blend-proofs"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "ed25519-dalek 2.2.0",
+ "generic-array 1.4.5",
+ "hex",
+ "logos-blockchain-binary-codec 0.4.2",
+ "logos-blockchain-blend-crypto 0.4.2",
+ "logos-blockchain-groth16 0.4.2",
+ "logos-blockchain-pol 0.4.2",
+ "logos-blockchain-poq 0.4.2",
+ "logos-blockchain-poseidon2 0.4.2",
+ "logos-blockchain-utils 0.4.2",
  "num-bigint 0.4.8",
  "rand 0.8.8",
  "serde",
@@ -5740,14 +5831,14 @@ dependencies = [
  "futures",
  "hex",
  "logos-blockchain-blend-membership",
- "logos-blockchain-blend-message",
- "logos-blockchain-blend-proofs",
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-groth16",
- "logos-blockchain-key-management-system-keys",
- "logos-blockchain-log-targets",
- "logos-blockchain-utils",
+ "logos-blockchain-blend-message 0.4.0",
+ "logos-blockchain-blend-proofs 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-key-management-system-keys 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-utils 0.4.0",
  "rand 0.8.8",
  "rayon",
  "tokio",
@@ -5762,12 +5853,12 @@ dependencies = [
  "fork_stream",
  "futures",
  "logos-blockchain-blend-membership",
- "logos-blockchain-blend-message",
+ "logos-blockchain-blend-message 0.4.0",
  "logos-blockchain-blend-primitives",
- "logos-blockchain-blend-proofs",
+ "logos-blockchain-blend-proofs 0.4.0",
  "logos-blockchain-blend-provers",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-log-targets",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
  "rand 0.8.8",
  "thiserror 2.0.21",
  "tokio",
@@ -5785,26 +5876,26 @@ dependencies = [
  "hex",
  "libp2p",
  "libp2p-stream",
- "logos-blockchain-binary-codec",
+ "logos-blockchain-binary-codec 0.4.0",
  "logos-blockchain-blend",
  "logos-blockchain-chain-network-service",
- "logos-blockchain-chain-service",
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-groth16",
+ "logos-blockchain-chain-service 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
  "logos-blockchain-key-management-system-service",
- "logos-blockchain-ledger",
- "logos-blockchain-libp2p",
- "logos-blockchain-log-targets",
- "logos-blockchain-network-service",
- "logos-blockchain-poq",
- "logos-blockchain-sdp-service",
- "logos-blockchain-services-utils",
- "logos-blockchain-storage-service",
- "logos-blockchain-time-service",
- "logos-blockchain-tracing",
+ "logos-blockchain-ledger 0.4.0",
+ "logos-blockchain-libp2p 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-network-service 0.4.0",
+ "logos-blockchain-poq 0.4.0",
+ "logos-blockchain-sdp-service 0.4.0",
+ "logos-blockchain-services-utils 0.4.0",
+ "logos-blockchain-storage-service 0.4.0",
+ "logos-blockchain-time-service 0.4.0",
+ "logos-blockchain-tracing 0.4.0",
  "logos-blockchain-tx-service",
- "logos-blockchain-utils",
+ "logos-blockchain-utils 0.4.0",
  "overwatch",
  "rand 0.8.8",
  "rand_chacha 0.3.1",
@@ -5823,8 +5914,23 @@ source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0
 dependencies = [
  "async-trait",
  "educe 0.7.6",
- "logos-blockchain-core",
- "logos-blockchain-log-targets",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "overwatch",
+ "serde",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "logos-blockchain-chain-broadcast-service"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "async-trait",
+ "educe 0.7.6",
+ "logos-blockchain-core 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
  "overwatch",
  "serde",
  "tokio",
@@ -5840,19 +5946,19 @@ dependencies = [
  "futures",
  "logos-blockchain-blend-service",
  "logos-blockchain-chain-network-service",
- "logos-blockchain-chain-service",
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-groth16",
+ "logos-blockchain-chain-service 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
  "logos-blockchain-key-management-system-service",
- "logos-blockchain-ledger",
- "logos-blockchain-log-targets",
- "logos-blockchain-services-utils",
- "logos-blockchain-storage-service",
- "logos-blockchain-time-service",
- "logos-blockchain-tracing",
+ "logos-blockchain-ledger 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-services-utils 0.4.0",
+ "logos-blockchain-storage-service 0.4.0",
+ "logos-blockchain-time-service 0.4.0",
+ "logos-blockchain-tracing 0.4.0",
  "logos-blockchain-tx-service",
- "logos-blockchain-utils",
+ "logos-blockchain-utils 0.4.0",
  "logos-blockchain-wallet-service",
  "overwatch",
  "rand 0.8.8",
@@ -5872,20 +5978,20 @@ dependencies = [
  "async-trait",
  "backon",
  "futures",
- "logos-blockchain-binary-codec",
- "logos-blockchain-chain-service",
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-cryptarchia-sync",
- "logos-blockchain-ledger",
- "logos-blockchain-log-targets",
- "logos-blockchain-network-service",
- "logos-blockchain-services-utils",
- "logos-blockchain-storage-service",
- "logos-blockchain-time-service",
- "logos-blockchain-tracing",
+ "logos-blockchain-binary-codec 0.4.0",
+ "logos-blockchain-chain-service 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-cryptarchia-sync 0.4.0",
+ "logos-blockchain-ledger 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-network-service 0.4.0",
+ "logos-blockchain-services-utils 0.4.0",
+ "logos-blockchain-storage-service 0.4.0",
+ "logos-blockchain-time-service 0.4.0",
+ "logos-blockchain-tracing 0.4.0",
  "logos-blockchain-tx-service",
- "logos-blockchain-utils",
+ "logos-blockchain-utils 0.4.0",
  "lru",
  "overwatch",
  "rand 0.8.8",
@@ -5907,21 +6013,21 @@ dependencies = [
  "bytes",
  "educe 0.7.6",
  "futures",
- "logos-blockchain-binary-codec",
- "logos-blockchain-chain-broadcast-service",
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-cryptarchia-sync",
- "logos-blockchain-groth16",
- "logos-blockchain-key-management-system-keys",
- "logos-blockchain-ledger",
- "logos-blockchain-log-targets",
- "logos-blockchain-network-service",
- "logos-blockchain-services-utils",
- "logos-blockchain-storage-service",
- "logos-blockchain-time-service",
- "logos-blockchain-tracing",
- "logos-blockchain-utils",
+ "logos-blockchain-binary-codec 0.4.0",
+ "logos-blockchain-chain-broadcast-service 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-cryptarchia-sync 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-key-management-system-keys 0.4.0",
+ "logos-blockchain-ledger 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-network-service 0.4.0",
+ "logos-blockchain-services-utils 0.4.0",
+ "logos-blockchain-storage-service 0.4.0",
+ "logos-blockchain-time-service 0.4.0",
+ "logos-blockchain-tracing 0.4.0",
+ "logos-blockchain-utils 0.4.0",
  "overwatch",
  "serde",
  "serde_with",
@@ -5931,6 +6037,40 @@ dependencies = [
  "tracing",
  "tracing-futures",
  "utoipa",
+]
+
+[[package]]
+name = "logos-blockchain-chain-service"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "educe 0.7.6",
+ "futures",
+ "logos-blockchain-binary-codec 0.4.2",
+ "logos-blockchain-chain-broadcast-service 0.4.2",
+ "logos-blockchain-core 0.4.2",
+ "logos-blockchain-cryptarchia-engine 0.4.2",
+ "logos-blockchain-cryptarchia-sync 0.4.2",
+ "logos-blockchain-groth16 0.4.2",
+ "logos-blockchain-key-management-system-keys 0.4.2",
+ "logos-blockchain-ledger 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-network-service 0.4.2",
+ "logos-blockchain-services-utils 0.4.2",
+ "logos-blockchain-storage-service 0.4.2",
+ "logos-blockchain-time-service 0.4.2",
+ "logos-blockchain-tracing 0.4.2",
+ "logos-blockchain-utils 0.4.2",
+ "overwatch",
+ "serde",
+ "serde_with",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-futures",
 ]
 
 [[package]]
@@ -5992,6 +6132,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "logos-blockchain-circuits-prover"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "rust-rapidsnark",
+]
+
+[[package]]
 name = "logos-blockchain-circuits-signature-sys"
 version = "0.5.7"
 source = "git+https://github.com/logos-blockchain/logos-blockchain-circuits.git?tag=v0.5.7#ebf7ddf5b5b625ef4ea7c803171c670beebd05ef"
@@ -6018,16 +6166,42 @@ dependencies = [
  "futures",
  "hex",
  "log",
- "logos-blockchain-chain-broadcast-service",
- "logos-blockchain-chain-service",
- "logos-blockchain-core",
- "logos-blockchain-groth16",
- "logos-blockchain-http-api-common",
- "logos-blockchain-key-management-system-keys",
- "logos-blockchain-log-targets",
- "logos-blockchain-sdp-service",
- "logos-blockchain-utils",
- "logos-blockchain-version",
+ "logos-blockchain-chain-broadcast-service 0.4.0",
+ "logos-blockchain-chain-service 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-http-api-common 0.4.0",
+ "logos-blockchain-key-management-system-keys 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-sdp-service 0.4.0",
+ "logos-blockchain-utils 0.4.0",
+ "logos-blockchain-version 0.4.0",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio-util",
+ "url",
+]
+
+[[package]]
+name = "logos-blockchain-common-http-client"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "futures",
+ "hex",
+ "log",
+ "logos-blockchain-chain-broadcast-service 0.4.2",
+ "logos-blockchain-chain-service 0.4.2",
+ "logos-blockchain-core 0.4.2",
+ "logos-blockchain-groth16 0.4.2",
+ "logos-blockchain-http-api-common 0.4.2",
+ "logos-blockchain-key-management-system-keys 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-sdp-service 0.4.2",
+ "logos-blockchain-utils 0.4.2",
+ "logos-blockchain-version 0.4.2",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -6042,15 +6216,15 @@ version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "hex",
- "logos-blockchain-binary-codec",
- "logos-blockchain-core",
- "logos-blockchain-groth16",
+ "logos-blockchain-binary-codec 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
  "logos-blockchain-key-management-system-service",
- "logos-blockchain-libp2p",
+ "logos-blockchain-libp2p 0.4.0",
  "logos-blockchain-node",
- "logos-blockchain-sdp-service",
- "logos-blockchain-tracing",
- "logos-blockchain-utils",
+ "logos-blockchain-sdp-service 0.4.0",
+ "logos-blockchain-tracing 0.4.0",
+ "logos-blockchain-utils 0.4.0",
  "num-bigint 0.4.8",
  "rand 0.8.8",
  "testing-framework-tools",
@@ -6067,20 +6241,55 @@ dependencies = [
  "blake2",
  "bytes",
  "hex",
- "logos-blockchain-binary-codec",
- "logos-blockchain-blend-proofs",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-groth16",
- "logos-blockchain-key-management-system-keys",
- "logos-blockchain-log-targets",
- "logos-blockchain-mmr",
- "logos-blockchain-poc",
- "logos-blockchain-pol",
- "logos-blockchain-poseidon2",
- "logos-blockchain-time",
- "logos-blockchain-utils",
- "logos-blockchain-utxotree",
- "logos-blockchain-zksign",
+ "logos-blockchain-binary-codec 0.4.0",
+ "logos-blockchain-blend-proofs 0.4.0",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-key-management-system-keys 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-mmr 0.4.0",
+ "logos-blockchain-poc 0.4.0",
+ "logos-blockchain-pol 0.4.0",
+ "logos-blockchain-poseidon2 0.4.0",
+ "logos-blockchain-time 0.4.0",
+ "logos-blockchain-utils 0.4.0",
+ "logos-blockchain-utxotree 0.4.0",
+ "logos-blockchain-zksign 0.4.0",
+ "multiaddr",
+ "num-bigint 0.4.8",
+ "rpds",
+ "serde",
+ "strum 0.27.2",
+ "thiserror 2.0.21",
+ "time",
+ "tracing",
+ "utoipa",
+]
+
+[[package]]
+name = "logos-blockchain-core"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "ark-ff",
+ "bincode",
+ "blake2",
+ "bytes",
+ "hex",
+ "logos-blockchain-binary-codec 0.4.2",
+ "logos-blockchain-blend-proofs 0.4.2",
+ "logos-blockchain-cryptarchia-engine 0.4.2",
+ "logos-blockchain-groth16 0.4.2",
+ "logos-blockchain-key-management-system-keys 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-mmr 0.4.2",
+ "logos-blockchain-poc 0.4.2",
+ "logos-blockchain-pol 0.4.2",
+ "logos-blockchain-poseidon2 0.4.2",
+ "logos-blockchain-time 0.4.2",
+ "logos-blockchain-utils 0.4.2",
+ "logos-blockchain-utxotree 0.4.2",
+ "logos-blockchain-zksign 0.4.2",
  "multiaddr",
  "num-bigint 0.4.8",
  "rpds",
@@ -6097,15 +6306,30 @@ name = "logos-blockchain-cryptarchia-engine"
 version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
- "logos-blockchain-log-targets",
- "logos-blockchain-pol",
- "logos-blockchain-time",
- "logos-blockchain-utils",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-pol 0.4.0",
+ "logos-blockchain-time 0.4.0",
+ "logos-blockchain-utils 0.4.0",
  "rpds",
  "serde",
  "thiserror 2.0.21",
  "tracing",
  "utoipa",
+]
+
+[[package]]
+name = "logos-blockchain-cryptarchia-engine"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-pol 0.4.2",
+ "logos-blockchain-time 0.4.2",
+ "logos-blockchain-utils 0.4.2",
+ "rpds",
+ "serde",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -6118,11 +6342,34 @@ dependencies = [
  "futures",
  "libp2p",
  "libp2p-stream",
- "logos-blockchain-binary-codec",
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-log-targets",
- "logos-blockchain-utils",
+ "logos-blockchain-binary-codec 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-utils 0.4.0",
+ "rand 0.8.8",
+ "serde",
+ "serde_with",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "logos-blockchain-cryptarchia-sync"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "bytes",
+ "educe 0.7.6",
+ "futures",
+ "libp2p",
+ "libp2p-stream",
+ "logos-blockchain-binary-codec 0.4.2",
+ "logos-blockchain-core 0.4.2",
+ "logos-blockchain-cryptarchia-engine 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-utils 0.4.2",
  "rand 0.8.8",
  "serde",
  "serde_with",
@@ -6140,6 +6387,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "logos-blockchain-dynamic-merkle"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "logos-blockchain-groth16"
 version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
@@ -6152,7 +6407,29 @@ dependencies = [
  "ark-serialize",
  "generic-array 1.4.5",
  "hex",
- "logos-blockchain-utils",
+ "logos-blockchain-utils 0.4.0",
+ "num-bigint 0.4.8",
+ "rand 0.8.8",
+ "rayon",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "logos-blockchain-groth16"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "ark-bn254",
+ "ark-ec",
+ "ark-ff",
+ "ark-groth16",
+ "ark-relations",
+ "ark-serialize",
+ "generic-array 1.4.5",
+ "hex",
+ "logos-blockchain-utils 0.4.2",
  "num-bigint 0.4.8",
  "rand 0.8.8",
  "rayon",
@@ -6167,10 +6444,31 @@ version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "axum 0.8.9",
- "logos-blockchain-core",
- "logos-blockchain-key-management-system-keys",
- "logos-blockchain-log-targets",
- "logos-blockchain-tracing",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-key-management-system-keys 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-tracing 0.4.0",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "serde_with",
+ "time",
+ "tracing",
+ "url",
+ "utoipa",
+ "validator",
+]
+
+[[package]]
+name = "logos-blockchain-http-api-common"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "axum 0.8.9",
+ "logos-blockchain-core 0.4.2",
+ "logos-blockchain-key-management-system-keys 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-tracing 0.4.2",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -6195,13 +6493,13 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "generic-array 1.4.5",
  "hex",
- "logos-blockchain-binary-codec",
- "logos-blockchain-groth16",
- "logos-blockchain-key-management-system-macros",
- "logos-blockchain-log-targets",
- "logos-blockchain-poseidon2",
- "logos-blockchain-utils",
- "logos-blockchain-zksign",
+ "logos-blockchain-binary-codec 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-key-management-system-macros 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-poseidon2 0.4.0",
+ "logos-blockchain-utils 0.4.0",
+ "logos-blockchain-zksign 0.4.0",
  "num-bigint 0.4.8",
  "rand_core 0.6.4",
  "serde",
@@ -6209,6 +6507,36 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "utoipa",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "logos-blockchain-key-management-system-keys"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "arbitrary-int",
+ "async-trait",
+ "bip39",
+ "blake2",
+ "bytes",
+ "ed25519-dalek 2.2.0",
+ "generic-array 1.4.5",
+ "hex",
+ "logos-blockchain-binary-codec 0.4.2",
+ "logos-blockchain-groth16 0.4.2",
+ "logos-blockchain-key-management-system-macros 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-poseidon2 0.4.2",
+ "logos-blockchain-utils 0.4.2",
+ "logos-blockchain-zksign 0.4.2",
+ "num-bigint 0.4.8",
+ "rand_core 0.6.4",
+ "serde",
+ "subtle",
+ "thiserror 2.0.21",
+ "tracing",
  "x25519-dalek",
  "zeroize",
 ]
@@ -6224,19 +6552,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "logos-blockchain-key-management-system-macros"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "logos-blockchain-key-management-system-operators"
 version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "async-trait",
- "logos-blockchain-blend-proofs",
- "logos-blockchain-core",
- "logos-blockchain-groth16",
- "logos-blockchain-key-management-system-keys",
- "logos-blockchain-log-targets",
- "logos-blockchain-poseidon2",
- "logos-blockchain-utils",
- "logos-blockchain-utxotree",
+ "logos-blockchain-blend-proofs 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-key-management-system-keys 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-poseidon2 0.4.0",
+ "logos-blockchain-utils 0.4.0",
+ "logos-blockchain-utxotree 0.4.0",
  "tokio",
  "tracing",
 ]
@@ -6247,11 +6585,11 @@ version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "async-trait",
- "logos-blockchain-key-management-system-keys",
+ "logos-blockchain-key-management-system-keys 0.4.0",
  "logos-blockchain-key-management-system-operators",
- "logos-blockchain-log-targets",
- "logos-blockchain-tracing",
- "logos-blockchain-utils",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-tracing 0.4.0",
+ "logos-blockchain-utils 0.4.0",
  "overwatch",
  "serde",
  "thiserror 2.0.21",
@@ -6265,20 +6603,49 @@ version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "educe 0.7.6",
- "logos-blockchain-binary-codec",
- "logos-blockchain-blend-crypto",
- "logos-blockchain-blend-message",
- "logos-blockchain-blend-proofs",
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-groth16",
- "logos-blockchain-key-management-system-keys",
- "logos-blockchain-log-targets",
- "logos-blockchain-mmr",
- "logos-blockchain-pol",
- "logos-blockchain-time",
- "logos-blockchain-utils",
- "logos-blockchain-utxotree",
+ "logos-blockchain-binary-codec 0.4.0",
+ "logos-blockchain-blend-crypto 0.4.0",
+ "logos-blockchain-blend-message 0.4.0",
+ "logos-blockchain-blend-proofs 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-key-management-system-keys 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-mmr 0.4.0",
+ "logos-blockchain-pol 0.4.0",
+ "logos-blockchain-time 0.4.0",
+ "logos-blockchain-utils 0.4.0",
+ "logos-blockchain-utxotree 0.4.0",
+ "num-bigint 0.4.8",
+ "rand 0.8.8",
+ "rpds",
+ "serde",
+ "serde_arrays",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "logos-blockchain-ledger"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "educe 0.7.6",
+ "logos-blockchain-binary-codec 0.4.2",
+ "logos-blockchain-blend-crypto 0.4.2",
+ "logos-blockchain-blend-message 0.4.2",
+ "logos-blockchain-blend-proofs 0.4.2",
+ "logos-blockchain-core 0.4.2",
+ "logos-blockchain-cryptarchia-engine 0.4.2",
+ "logos-blockchain-groth16 0.4.2",
+ "logos-blockchain-key-management-system-keys 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-mmr 0.4.2",
+ "logos-blockchain-pol 0.4.2",
+ "logos-blockchain-time 0.4.2",
+ "logos-blockchain-utils 0.4.2",
+ "logos-blockchain-utxotree 0.4.2",
  "num-bigint 0.4.8",
  "rand 0.8.8",
  "rpds",
@@ -6302,10 +6669,41 @@ dependencies = [
  "hickory-resolver",
  "igd-next 0.16.2",
  "libp2p",
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-sync",
- "logos-blockchain-log-targets",
- "logos-blockchain-utils",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-sync 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-utils 0.4.0",
+ "multiaddr",
+ "natpmp",
+ "netdev",
+ "num_enum",
+ "rand 0.10.4",
+ "serde",
+ "serde_with",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zerocopy",
+]
+
+[[package]]
+name = "logos-blockchain-libp2p"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "async-trait",
+ "backon",
+ "blake2",
+ "either",
+ "futures",
+ "hex",
+ "hickory-resolver",
+ "igd-next 0.16.2",
+ "libp2p",
+ "logos-blockchain-core 0.4.2",
+ "logos-blockchain-cryptarchia-sync 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-utils 0.4.2",
  "multiaddr",
  "natpmp",
  "netdev",
@@ -6324,7 +6722,15 @@ name = "logos-blockchain-log-targets"
 version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
- "logos-blockchain-log-targets-macros",
+ "logos-blockchain-log-targets-macros 0.4.0",
+]
+
+[[package]]
+name = "logos-blockchain-log-targets"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "logos-blockchain-log-targets-macros 0.4.2",
 ]
 
 [[package]]
@@ -6338,11 +6744,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "logos-blockchain-log-targets-macros"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "logos-blockchain-merkle-tree"
 version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
- "logos-blockchain-dynamic-merkle",
+ "logos-blockchain-dynamic-merkle 0.4.0",
+ "rpds",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "logos-blockchain-merkle-tree"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "logos-blockchain-dynamic-merkle 0.4.2",
  "rpds",
  "serde",
  "thiserror 2.0.21",
@@ -6354,9 +6781,23 @@ version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "ark-ff",
- "logos-blockchain-groth16",
- "logos-blockchain-poseidon2",
- "logos-blockchain-utils",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-poseidon2 0.4.0",
+ "logos-blockchain-utils 0.4.0",
+ "rpds",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "logos-blockchain-mmr"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "ark-ff",
+ "logos-blockchain-groth16 0.4.2",
+ "logos-blockchain-poseidon2 0.4.2",
+ "logos-blockchain-utils 0.4.2",
  "rpds",
  "serde",
  "thiserror 2.0.21",
@@ -6370,15 +6811,15 @@ dependencies = [
  "async-trait",
  "educe 0.7.6",
  "futures",
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-sync",
- "logos-blockchain-libp2p",
- "logos-blockchain-log-targets",
- "logos-blockchain-services-utils",
- "logos-blockchain-time",
- "logos-blockchain-time-service",
- "logos-blockchain-tracing",
- "logos-blockchain-utils",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-sync 0.4.0",
+ "logos-blockchain-libp2p 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-services-utils 0.4.0",
+ "logos-blockchain-time 0.4.0",
+ "logos-blockchain-time-service 0.4.0",
+ "logos-blockchain-tracing 0.4.0",
+ "logos-blockchain-utils 0.4.0",
  "overwatch",
  "rand 0.10.4",
  "rand 0.8.8",
@@ -6387,6 +6828,32 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "utoipa",
+]
+
+[[package]]
+name = "logos-blockchain-network-service"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "async-trait",
+ "educe 0.7.6",
+ "futures",
+ "logos-blockchain-core 0.4.2",
+ "logos-blockchain-cryptarchia-sync 0.4.2",
+ "logos-blockchain-libp2p 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-services-utils 0.4.2",
+ "logos-blockchain-time 0.4.2",
+ "logos-blockchain-time-service 0.4.2",
+ "logos-blockchain-tracing 0.4.2",
+ "logos-blockchain-utils 0.4.2",
+ "overwatch",
+ "rand 0.10.4",
+ "rand 0.8.8",
+ "serde",
+ "tokio",
+ "tokio-stream",
+ "tracing",
 ]
 
 [[package]]
@@ -6404,35 +6871,35 @@ dependencies = [
  "humantime",
  "libp2p",
  "logos-blockchain-api-service",
- "logos-blockchain-binary-codec",
+ "logos-blockchain-binary-codec 0.4.0",
  "logos-blockchain-blend",
  "logos-blockchain-blend-service",
- "logos-blockchain-chain-broadcast-service",
+ "logos-blockchain-chain-broadcast-service 0.4.0",
  "logos-blockchain-chain-leader-service",
  "logos-blockchain-chain-network-service",
- "logos-blockchain-chain-service",
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-groth16",
- "logos-blockchain-http-api-common",
+ "logos-blockchain-chain-service 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-http-api-common 0.4.0",
  "logos-blockchain-key-management-system-service",
- "logos-blockchain-ledger",
- "logos-blockchain-libp2p",
- "logos-blockchain-log-targets",
- "logos-blockchain-network-service",
- "logos-blockchain-pol",
+ "logos-blockchain-ledger 0.4.0",
+ "logos-blockchain-libp2p 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-network-service 0.4.0",
+ "logos-blockchain-pol 0.4.0",
  "logos-blockchain-pow-service",
- "logos-blockchain-sdp-service",
- "logos-blockchain-services-utils",
- "logos-blockchain-storage-service",
+ "logos-blockchain-sdp-service 0.4.0",
+ "logos-blockchain-services-utils 0.4.0",
+ "logos-blockchain-storage-service 0.4.0",
  "logos-blockchain-system-sig-service",
- "logos-blockchain-time",
- "logos-blockchain-time-service",
- "logos-blockchain-tracing",
+ "logos-blockchain-time 0.4.0",
+ "logos-blockchain-time-service 0.4.0",
+ "logos-blockchain-tracing 0.4.0",
  "logos-blockchain-tracing-service",
  "logos-blockchain-tx-service",
- "logos-blockchain-utils",
- "logos-blockchain-version",
+ "logos-blockchain-utils 0.4.0",
+ "logos-blockchain-version 0.4.0",
  "logos-blockchain-wallet",
  "logos-blockchain-wallet-service",
  "num-bigint 0.4.8",
@@ -6464,11 +6931,29 @@ version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "logos-blockchain-circuits-poc-sys",
- "logos-blockchain-circuits-prover",
+ "logos-blockchain-circuits-prover 0.4.0",
  "logos-blockchain-circuits-types",
- "logos-blockchain-groth16",
- "logos-blockchain-log-targets",
- "logos-blockchain-proofs-error",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-proofs-error 0.4.0",
+ "num-bigint 0.4.8",
+ "rayon",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "logos-blockchain-poc"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "logos-blockchain-circuits-poc-sys",
+ "logos-blockchain-circuits-prover 0.4.2",
+ "logos-blockchain-circuits-types",
+ "logos-blockchain-groth16 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-proofs-error 0.4.2",
  "num-bigint 0.4.8",
  "rayon",
  "serde",
@@ -6483,12 +6968,32 @@ source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0
 dependencies = [
  "astro-float",
  "logos-blockchain-circuits-pol-sys",
- "logos-blockchain-circuits-prover",
+ "logos-blockchain-circuits-prover 0.4.0",
  "logos-blockchain-circuits-types",
- "logos-blockchain-groth16",
- "logos-blockchain-log-targets",
- "logos-blockchain-proofs-error",
- "logos-blockchain-utils",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-proofs-error 0.4.0",
+ "logos-blockchain-utils 0.4.0",
+ "num-bigint 0.4.8",
+ "num-traits",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "logos-blockchain-pol"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "astro-float",
+ "logos-blockchain-circuits-pol-sys",
+ "logos-blockchain-circuits-prover 0.4.2",
+ "logos-blockchain-circuits-types",
+ "logos-blockchain-groth16 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-proofs-error 0.4.2",
+ "logos-blockchain-utils 0.4.2",
  "num-bigint 0.4.8",
  "num-traits",
  "serde",
@@ -6502,12 +7007,30 @@ version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "logos-blockchain-circuits-poq-sys",
- "logos-blockchain-circuits-prover",
+ "logos-blockchain-circuits-prover 0.4.0",
  "logos-blockchain-circuits-types",
- "logos-blockchain-groth16",
- "logos-blockchain-log-targets",
- "logos-blockchain-pol",
- "logos-blockchain-proofs-error",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-pol 0.4.0",
+ "logos-blockchain-proofs-error 0.4.0",
+ "num-bigint 0.4.8",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "logos-blockchain-poq"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "logos-blockchain-circuits-poq-sys",
+ "logos-blockchain-circuits-prover 0.4.2",
+ "logos-blockchain-circuits-types",
+ "logos-blockchain-groth16 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-pol 0.4.2",
+ "logos-blockchain-proofs-error 0.4.2",
  "num-bigint 0.4.8",
  "serde",
  "serde_json",
@@ -6526,27 +7049,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "logos-blockchain-poseidon2"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "ark-bn254",
+ "ark-ff",
+ "jf-poseidon2",
+ "num-bigint 0.4.8",
+]
+
+[[package]]
 name = "logos-blockchain-pow-service"
 version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "async-trait",
  "futures",
- "logos-blockchain-binary-codec",
+ "logos-blockchain-binary-codec 0.4.0",
  "logos-blockchain-blend-service",
- "logos-blockchain-chain-service",
- "logos-blockchain-core",
- "logos-blockchain-groth16",
- "logos-blockchain-key-management-system-keys",
- "logos-blockchain-ledger",
- "logos-blockchain-log-targets",
- "logos-blockchain-services-utils",
- "logos-blockchain-storage-service",
- "logos-blockchain-time",
- "logos-blockchain-time-service",
- "logos-blockchain-utils",
+ "logos-blockchain-chain-service 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-key-management-system-keys 0.4.0",
+ "logos-blockchain-ledger 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-services-utils 0.4.0",
+ "logos-blockchain-storage-service 0.4.0",
+ "logos-blockchain-time 0.4.0",
+ "logos-blockchain-time-service 0.4.0",
+ "logos-blockchain-utils 0.4.0",
  "logos-blockchain-wallet-service",
- "logos-blockchain-zksign",
+ "logos-blockchain-zksign 0.4.0",
  "overwatch",
  "rand 0.8.8",
  "rayon",
@@ -6563,7 +7097,18 @@ version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "logos-blockchain-circuits-types",
- "logos-blockchain-groth16",
+ "logos-blockchain-groth16 0.4.0",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "logos-blockchain-proofs-error"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "logos-blockchain-circuits-types",
+ "logos-blockchain-groth16 0.4.2",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -6574,13 +7119,13 @@ version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "async-trait",
- "logos-blockchain-chain-service",
- "logos-blockchain-core",
- "logos-blockchain-key-management-system-keys",
- "logos-blockchain-ledger",
- "logos-blockchain-log-targets",
- "logos-blockchain-services-utils",
- "logos-blockchain-tracing",
+ "logos-blockchain-chain-service 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-key-management-system-keys 0.4.0",
+ "logos-blockchain-ledger 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-services-utils 0.4.0",
+ "logos-blockchain-tracing 0.4.0",
  "overwatch",
  "serde",
  "thiserror 2.0.21",
@@ -6592,6 +7137,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "logos-blockchain-sdp-service"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "async-trait",
+ "logos-blockchain-chain-service 0.4.2",
+ "logos-blockchain-core 0.4.2",
+ "logos-blockchain-key-management-system-keys 0.4.2",
+ "logos-blockchain-ledger 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-services-utils 0.4.2",
+ "logos-blockchain-tracing 0.4.2",
+ "overwatch",
+ "serde",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+]
+
+[[package]]
 name = "logos-blockchain-services-utils"
 version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
@@ -6600,7 +7167,24 @@ dependencies = [
  "bytes",
  "futures",
  "log",
- "logos-blockchain-log-targets",
+ "logos-blockchain-log-targets 0.4.0",
+ "overwatch",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "logos-blockchain-services-utils"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures",
+ "log",
+ "logos-blockchain-log-targets 0.4.2",
  "overwatch",
  "serde",
  "thiserror 2.0.21",
@@ -6616,13 +7200,36 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures",
- "logos-blockchain-binary-codec",
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-log-targets",
- "logos-blockchain-services-utils",
- "logos-blockchain-tracing",
- "logos-blockchain-utils",
+ "logos-blockchain-binary-codec 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-services-utils 0.4.0",
+ "logos-blockchain-tracing 0.4.0",
+ "logos-blockchain-utils 0.4.0",
+ "overwatch",
+ "rocksdb",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "logos-blockchain-storage-service"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures",
+ "logos-blockchain-binary-codec 0.4.2",
+ "logos-blockchain-core 0.4.2",
+ "logos-blockchain-cryptarchia-engine 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-services-utils 0.4.2",
+ "logos-blockchain-tracing 0.4.2",
+ "logos-blockchain-utils 0.4.2",
  "overwatch",
  "rocksdb",
  "serde",
@@ -6638,7 +7245,7 @@ source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0
 dependencies = [
  "async-ctrlc",
  "async-trait",
- "logos-blockchain-log-targets",
+ "logos-blockchain-log-targets 0.4.0",
  "overwatch",
  "tracing",
 ]
@@ -6648,12 +7255,24 @@ name = "logos-blockchain-time"
 version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
- "logos-blockchain-binary-codec",
- "logos-blockchain-utils",
+ "logos-blockchain-binary-codec 0.4.0",
+ "logos-blockchain-utils 0.4.0",
  "serde",
  "thiserror 2.0.21",
  "time",
  "utoipa",
+]
+
+[[package]]
+name = "logos-blockchain-time"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "logos-blockchain-binary-codec 0.4.2",
+ "logos-blockchain-utils 0.4.2",
+ "serde",
+ "thiserror 2.0.21",
+ "time",
 ]
 
 [[package]]
@@ -6664,10 +7283,33 @@ dependencies = [
  "async-trait",
  "futures",
  "log",
- "logos-blockchain-log-targets",
- "logos-blockchain-time",
- "logos-blockchain-tracing",
- "logos-blockchain-utils",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-time 0.4.0",
+ "logos-blockchain-tracing 0.4.0",
+ "logos-blockchain-utils 0.4.0",
+ "overwatch",
+ "serde",
+ "serde_with",
+ "sntpc",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+]
+
+[[package]]
+name = "logos-blockchain-time-service"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "async-trait",
+ "futures",
+ "log",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-time 0.4.2",
+ "logos-blockchain-tracing 0.4.2",
+ "logos-blockchain-utils 0.4.2",
  "overwatch",
  "serde",
  "serde_with",
@@ -6685,7 +7327,34 @@ version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "flate2",
- "logos-blockchain-log-targets",
+ "logos-blockchain-log-targets 0.4.0",
+ "opentelemetry",
+ "opentelemetry-appender-tracing",
+ "opentelemetry-http",
+ "opentelemetry-otlp",
+ "opentelemetry-prometheus",
+ "opentelemetry-semantic-conventions",
+ "opentelemetry_sdk",
+ "prometheus",
+ "serde",
+ "tokio",
+ "tonic",
+ "tracing",
+ "tracing-appender",
+ "tracing-gelf",
+ "tracing-loki",
+ "tracing-opentelemetry",
+ "tracing-subscriber 0.3.23",
+ "url",
+]
+
+[[package]]
+name = "logos-blockchain-tracing"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "flate2",
+ "logos-blockchain-log-targets 0.4.2",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-http",
@@ -6712,8 +7381,8 @@ version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "async-trait",
- "logos-blockchain-log-targets",
- "logos-blockchain-tracing",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-tracing 0.4.0",
  "overwatch",
  "prometheus",
  "serde",
@@ -6733,17 +7402,17 @@ dependencies = [
  "futures",
  "hex",
  "indexmap 2.14.2",
- "logos-blockchain-binary-codec",
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-log-targets",
- "logos-blockchain-network-service",
- "logos-blockchain-services-utils",
- "logos-blockchain-storage-service",
- "logos-blockchain-time",
- "logos-blockchain-time-service",
- "logos-blockchain-tracing",
- "logos-blockchain-utils",
+ "logos-blockchain-binary-codec 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-network-service 0.4.0",
+ "logos-blockchain-services-utils 0.4.0",
+ "logos-blockchain-storage-service 0.4.0",
+ "logos-blockchain-time 0.4.0",
+ "logos-blockchain-time-service 0.4.0",
+ "logos-blockchain-tracing 0.4.0",
+ "logos-blockchain-utils 0.4.0",
  "overwatch",
  "serde",
  "serde_json",
@@ -6764,7 +7433,31 @@ dependencies = [
  "futures",
  "humantime",
  "indexmap 2.14.2",
- "logos-blockchain-log-targets",
+ "logos-blockchain-log-targets 0.4.0",
+ "multiaddr",
+ "overwatch",
+ "serde",
+ "serde_ignored",
+ "serde_with",
+ "serde_yaml",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
+ "utoipa",
+]
+
+[[package]]
+name = "logos-blockchain-utils"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "async-trait",
+ "const-hex",
+ "futures",
+ "humantime",
+ "indexmap 2.14.2",
+ "logos-blockchain-log-targets 0.4.2",
  "multiaddr",
  "overwatch",
  "serde",
@@ -6784,9 +7477,22 @@ version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
  "ark-ff",
- "logos-blockchain-dynamic-merkle",
- "logos-blockchain-merkle-tree",
- "logos-blockchain-poseidon2",
+ "logos-blockchain-dynamic-merkle 0.4.0",
+ "logos-blockchain-merkle-tree 0.4.0",
+ "logos-blockchain-poseidon2 0.4.0",
+ "rpds",
+ "serde",
+]
+
+[[package]]
+name = "logos-blockchain-utxotree"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "ark-ff",
+ "logos-blockchain-dynamic-merkle 0.4.2",
+ "logos-blockchain-merkle-tree 0.4.2",
+ "logos-blockchain-poseidon2 0.4.2",
  "rpds",
  "serde",
 ]
@@ -6801,17 +7507,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "logos-blockchain-version"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "serde",
+ "utoipa",
+]
+
+[[package]]
 name = "logos-blockchain-wallet"
 version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-key-management-system-keys",
- "logos-blockchain-ledger",
- "logos-blockchain-log-targets",
- "logos-blockchain-mmr",
- "logos-blockchain-utils",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-key-management-system-keys 0.4.0",
+ "logos-blockchain-ledger 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-mmr 0.4.0",
+ "logos-blockchain-utils 0.4.0",
  "num-bigint 0.4.8",
  "rpds",
  "serde",
@@ -6828,20 +7543,20 @@ dependencies = [
  "bytes",
  "futures",
  "hex",
- "logos-blockchain-binary-codec",
- "logos-blockchain-chain-service",
- "logos-blockchain-core",
- "logos-blockchain-cryptarchia-engine",
- "logos-blockchain-groth16",
+ "logos-blockchain-binary-codec 0.4.0",
+ "logos-blockchain-chain-service 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-cryptarchia-engine 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
  "logos-blockchain-key-management-system-service",
- "logos-blockchain-ledger",
- "logos-blockchain-log-targets",
- "logos-blockchain-mmr",
- "logos-blockchain-services-utils",
- "logos-blockchain-storage-service",
- "logos-blockchain-time",
- "logos-blockchain-time-service",
- "logos-blockchain-utils",
+ "logos-blockchain-ledger 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-mmr 0.4.0",
+ "logos-blockchain-services-utils 0.4.0",
+ "logos-blockchain-storage-service 0.4.0",
+ "logos-blockchain-time 0.4.0",
+ "logos-blockchain-time-service 0.4.0",
+ "logos-blockchain-utils 0.4.0",
  "logos-blockchain-wallet",
  "overwatch",
  "serde",
@@ -6856,13 +7571,34 @@ name = "logos-blockchain-zksign"
 version = "0.4.0"
 source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.0#445493b010c45601f4f38fb99e4b124f0668aa1c"
 dependencies = [
- "logos-blockchain-circuits-prover",
+ "logos-blockchain-circuits-prover 0.4.0",
  "logos-blockchain-circuits-signature-sys",
  "logos-blockchain-circuits-types",
- "logos-blockchain-groth16",
- "logos-blockchain-log-targets",
- "logos-blockchain-poseidon2",
- "logos-blockchain-proofs-error",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-poseidon2 0.4.0",
+ "logos-blockchain-proofs-error 0.4.0",
+ "num-bigint 0.4.8",
+ "rayon",
+ "serde",
+ "serde-big-array",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "logos-blockchain-zksign"
+version = "0.4.2"
+source = "git+https://github.com/logos-blockchain/logos-blockchain.git?tag=0.4.2#db43fdf417706816338b661916cb9a30507259bf"
+dependencies = [
+ "logos-blockchain-circuits-prover 0.4.2",
+ "logos-blockchain-circuits-signature-sys",
+ "logos-blockchain-circuits-types",
+ "logos-blockchain-groth16 0.4.2",
+ "logos-blockchain-log-targets 0.4.2",
+ "logos-blockchain-poseidon2 0.4.2",
+ "logos-blockchain-proofs-error 0.4.2",
  "num-bigint 0.4.8",
  "rayon",
  "serde",
@@ -6881,14 +7617,14 @@ dependencies = [
  "blockchain-test-logos",
  "futures",
  "hex",
- "logos-blockchain-binary-codec",
- "logos-blockchain-common-http-client",
- "logos-blockchain-core",
- "logos-blockchain-groth16",
- "logos-blockchain-http-api-common",
+ "logos-blockchain-binary-codec 0.4.0",
+ "logos-blockchain-common-http-client 0.4.0",
+ "logos-blockchain-core 0.4.0",
+ "logos-blockchain-groth16 0.4.0",
+ "logos-blockchain-http-api-common 0.4.0",
  "logos-blockchain-key-management-system-service",
- "logos-blockchain-log-targets",
- "logos-blockchain-time",
+ "logos-blockchain-log-targets 0.4.0",
+ "logos-blockchain-time 0.4.0",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "rpds",
@@ -8101,6 +8837,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "participation_cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "lee",
+ "participation_core",
+ "participation_oracle",
+ "participation_wallet",
+ "tokio",
+ "url",
+ "wallet",
+]
+
+[[package]]
 name = "participation_core"
 version = "0.1.0"
 dependencies = [
@@ -8110,10 +8861,30 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "jf-poseidon2",
  "lee_core",
- "logos-blockchain-core",
- "logos-blockchain-poseidon2",
+ "logos-blockchain-core 0.4.2",
+ "logos-blockchain-poseidon2 0.4.2",
  "risc0-bigint2",
  "risc0-zkvm",
+]
+
+[[package]]
+name = "participation_devnet"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hex",
+ "lee",
+ "participation_core",
+ "participation_methods",
+ "participation_oracle",
+ "program_loader_core",
+ "sequencer_service_rpc",
+ "serde_json",
+ "test_fixtures",
+ "tokio",
+ "url",
+ "wallet",
 ]
 
 [[package]]
@@ -8158,9 +8929,9 @@ dependencies = [
  "futures",
  "hex",
  "lee",
- "logos-blockchain-common-http-client",
- "logos-blockchain-core",
- "logos-blockchain-http-api-common",
+ "logos-blockchain-common-http-client 0.4.2",
+ "logos-blockchain-core 0.4.2",
+ "logos-blockchain-http-api-common 0.4.2",
  "participation_core",
  "tokio",
  "url",
@@ -8190,8 +8961,8 @@ dependencies = [
  "borsh",
  "hex",
  "lee",
- "logos-blockchain-core",
- "logos-blockchain-poseidon2",
+ "logos-blockchain-core 0.4.2",
+ "logos-blockchain-poseidon2 0.4.2",
  "participation_core",
  "participation_methods",
  "rand 0.8.8",

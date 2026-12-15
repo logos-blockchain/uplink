@@ -1,0 +1,112 @@
+# The participation devnet: four Logos blockchain nodes, a LEZ sequencer on node-0, and the
+# participation oracle. `just devnet init` writes the configs this reads from state/; see
+# devnet/README.md.
+
+name: participation-devnet
+
+x-node: &node
+  image: participation-devnet/blockchain
+  build:
+    context: .
+    dockerfile: docker/blockchain.Dockerfile
+  command: ["/config/config.yaml", "--deployment", "/config/deployment.yaml"]
+  restart: unless-stopped
+
+services:
+  node-0:
+    <<: *node
+    volumes:
+      - ./state/config/node-0/config.yaml:/config/config.yaml:ro
+      - ./state/config/deployment.yaml:/config/deployment.yaml:ro
+      - ./state/data/node-0:/data
+    ports: ["127.0.0.1:18080:18080"]
+    networks: { devnet: { ipv4_address: 172.28.0.10 } }
+
+  node-1:
+    <<: *node
+    volumes:
+      - ./state/config/node-1/config.yaml:/config/config.yaml:ro
+      - ./state/config/deployment.yaml:/config/deployment.yaml:ro
+      - ./state/data/node-1:/data
+    ports: ["127.0.0.1:18081:18080"]
+    networks: { devnet: { ipv4_address: 172.28.0.11 } }
+
+  node-2:
+    <<: *node
+    volumes:
+      - ./state/config/node-2/config.yaml:/config/config.yaml:ro
+      - ./state/config/deployment.yaml:/config/deployment.yaml:ro
+      - ./state/data/node-2:/data
+    ports: ["127.0.0.1:18082:18080"]
+    networks: { devnet: { ipv4_address: 172.28.0.12 } }
+
+  node-3:
+    <<: *node
+    volumes:
+      - ./state/config/node-3/config.yaml:/config/config.yaml:ro
+      - ./state/config/deployment.yaml:/config/deployment.yaml:ro
+      - ./state/data/node-3:/data
+    ports: ["127.0.0.1:18083:18080"]
+    networks: { devnet: { ipv4_address: 172.28.0.13 } }
+
+  # Creates the LEZ channel on node-0 and posts LEZ blocks to it, paying from the funding key genesis
+  # gives every node. `just devnet init` writes its home: config, channel signing key and funding
+  # key.
+  #
+  # Built from source until LEZ's logosctl image can run v0.4.1 (see docker/lez.Dockerfile). Then:
+  #   build:
+  #     context: https://github.com/logos-blockchain/logos-execution-zone.git#v0.4.1
+  #     dockerfile: lez/sequencer/service/logosctl/Dockerfile
+  #     args: { LEZ_CORE_VERSION: <the lez_core pinning v0.4.1> }
+  #   environment: SEQUENCER_START_OPTIONS as the JSON of the flags below.
+  sequencer:
+    image: participation-devnet/lez
+    build:
+      context: .
+      dockerfile: docker/lez.Dockerfile
+    environment:
+      RUST_LOG: ${SEQUENCER_LOG:-info,risc0_zkvm=warn,kameo=warn}
+      SEQUENCER_CONFIG: /var/lib/sequencer_service/sequencer_config.json
+      SEQUENCER_CREATE_CHANNEL: "true"
+      # node-0 by address: its API refuses host names it was not told to allow.
+      SEQUENCER_BEDROCK_NODE_URL: http://172.28.0.10:18080
+      SEQUENCER_RPC_LISTEN_ADDRESS: 0.0.0.0:3040
+    volumes:
+      - ./state/sequencer:/var/lib/sequencer_service
+    ports: ["127.0.0.1:3040:3040"]
+    depends_on: [node-0]
+    restart: unless-stopped
+    networks: { devnet: { ipv4_address: 172.28.0.20 } }
+
+  # Publishes each period's vouchers from node-0's finalized blocks. Waits for `just devnet up` to
+  # deploy the program and record its launch slot.
+  oracle:
+    image: participation-devnet/oracle
+    build:
+      context: ..
+      dockerfile: devnet/docker/oracle.Dockerfile
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until [ -s /state/program ] && [ -s /state/start_slot ] && [ -s /state/oracle_payer ]; do
+          echo "waiting for the devnet's deployment"; sleep 5
+        done
+        exec participation-oracle --program "$$(cat /state/program)" run \
+          --node http://172.28.0.10:18080 --start-slot "$$(cat /state/start_slot)" \
+          --period-secs "$${PERIOD_SECS}" --key-file /state/oracle.key \
+          --payer "$$(cat /state/oracle_payer)"
+    environment:
+      LEE_WALLET_HOME_DIR: /wallet
+      PERIOD_SECS: ${PERIOD_SECS:-60}
+    volumes:
+      - ./state:/state:ro
+      - ./state/wallets/oracle:/wallet
+    depends_on: [node-0, sequencer]
+    restart: unless-stopped
+    networks: { devnet: { ipv4_address: 172.28.0.30 } }
+
+networks:
+  devnet:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24

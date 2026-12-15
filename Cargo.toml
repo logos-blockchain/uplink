@@ -8,6 +8,8 @@ members = [
   "wallet",
   "integration_tests",
   "tools/prove_bench",
+  "cli",
+  "devnet/tool",
 ]
 
 [workspace.package]
@@ -20,17 +22,18 @@ lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git
 build_utils = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 wallet = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+test_fixtures = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 program_loader_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 sequencer_service_rpc = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 lez_integration_tests = { package = "integration_tests", git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 
 # Bedrock, at the release LEZ v0.4.1 pins: its Poseidon2 for the voucher opening, and its core to
 # check the opening against.
-logos-blockchain-core = { git = "https://github.com/logos-blockchain/logos-blockchain.git", tag = "0.4.0" }
-logos-blockchain-poseidon2 = { git = "https://github.com/logos-blockchain/logos-blockchain.git", tag = "0.4.0" }
+logos-blockchain-core = { git = "https://github.com/logos-blockchain/logos-blockchain.git", tag = "0.4.2" }
+logos-blockchain-poseidon2 = { git = "https://github.com/logos-blockchain/logos-blockchain.git", tag = "0.4.2" }
 # Bedrock's node API, for the oracle to read a period's vouchers from block headers.
-logos-blockchain-common-http-client = { git = "https://github.com/logos-blockchain/logos-blockchain.git", tag = "0.4.0" }
-logos-blockchain-http-api-common = { git = "https://github.com/logos-blockchain/logos-blockchain.git", tag = "0.4.0" }
+logos-blockchain-common-http-client = { git = "https://github.com/logos-blockchain/logos-blockchain.git", tag = "0.4.2" }
+logos-blockchain-http-api-common = { git = "https://github.com/logos-blockchain/logos-blockchain.git", tag = "0.4.2" }
 # Bedrock's Poseidon2 permutation, at the revision Bedrock 0.4.0 pins.
 jf-poseidon2 = { git = "https://github.com/EspressoSystems/jellyfish.git", rev = "8d80230358e900f8d63765a937f63f4978ca1daa", default-features = false, features = ["bn254"] }
 
@@ -39,6 +42,7 @@ participation_program = { path = "programs/participation" }
 participation_methods = { path = "programs/participation/methods", features = ["artifacts"] }
 participation_oracle = { path = "oracle" }
 participation_wallet = { path = "wallet" }
+participation_devnet = { path = "devnet/tool" }
 
 anyhow = "1.0.98"
 ark-bn254 = { version = "0.5", default-features = false, features = ["scalar_field"] }
@@ -49,6 +53,7 @@ ed25519-dalek = { version = "2.2.0", default-features = false }
 futures = "0.3.31"
 hex = "0.4.3"
 risc0-bigint2 = { version = "1.4", features = ["unstable"] }
+serde_json = "1.0"
 rand = { version = "0.8.5", features = ["std", "std_rng", "getrandom"] }
 risc0-zkvm = { version = "3.1.0", default-features = false, features = ['std'] }
 tokio = { version = "1.50", features = ["macros", "rt-multi-thread"] }
