@@ -5,7 +5,8 @@ The participation program for the Logos Execution Zone (LEZ).
 A node operator earns one point for each block it produced in a period. Every block carries a
 voucher commitment; an oracle publishes a Merkle root of each period's commitments, and the operator
 claims privately by opening its vouchers against that root. Points accumulate per period in the
-operator's own private account, and are redeemed at the end of the testnet.
+operator's own private account, and are redeemed privately to public accounts of the operator's
+choosing.
 
 ## How a claim works
 
@@ -30,6 +31,24 @@ operator's own private account, and are redeemed at the end of the testnet.
 4. **Claims have a deadline.** Period k's vouchers can be claimed during periods k + 1 and k + 2
    (`CLAIM_PERIODS` = 3). Periods are published in order, after they end, so publishing period
    k + 2 closes period k: no more claims, and no more fixes.
+
+## How a redemption works
+
+| Actor | Account | Visibility | Holds |
+|---|---|---|---|
+| Participant | the operator's private account | private | points per period, and those redeemed |
+| Recipient | any public account the operator chooses | public | the points redeemed to it |
+
+In one privacy-preserving transaction, the participant moves some of its points, at most those
+earned and not yet redeemed, to a public account, which signs the transaction to receive them. The
+participant adds them to its redeemed count and sends `Credit` to the recipient's actor, carrying
+the recipient's grant; the recipient adds them to its balance only if it holds that grant. The
+participant is presented blinded, so the chain shows the recipient and the amount, not who redeemed.
+
+The recipient can be a fresh account for each redemption, or one reused across them; it need not
+exist on chain beforehand, since its signature creates it. Redemptions to one account add up, and
+can be linked to each other through it. Because the recipient must sign, points can't be sent to an
+account that didn't ask for them, and no redemption can write into one of the program's own PDAs.
 
 ## The oracle
 
@@ -65,7 +84,7 @@ workflow; [`docs/implementation_plan.md`](docs/implementation_plan.md) the plan 
 | `programs/participation/methods` | `participation_methods` | The guest entry point, and the built binary packed as a `Program` |
 | `artifacts/programs/participation` | | The reproducibly built guest binary |
 | `oracle` | `participation_oracle` | Publishing and fixing period roots, and its CLI |
-| `wallet` | `participation_wallet` | Claiming through the LEZ wallet, in batches, and reading points |
+| `wallet` | `participation_wallet` | Claiming through the LEZ wallet, in batches, redeeming, and reading points |
 | `integration_tests` | `participation_integration_tests` | End-to-end tests against a sequencer and a Bedrock node |
 | `tools/prove_bench` | `prove_bench` | Proves a claim of 1 to 16 vouchers for real and reports its cost |
 
@@ -106,7 +125,7 @@ target/release/prove_bench N
 
 ## Not yet here
 
-- **Redemption** at the end of the testnet, and the payout it feeds.
+- **Payout** of the points redeemed to public accounts.
 - **The launch slot** is passed to the oracle, not fixed anywhere on chain, and the 3-minute period is
   for testing.
 - **A devnet and an operator CLI**, in place of the referral program's.

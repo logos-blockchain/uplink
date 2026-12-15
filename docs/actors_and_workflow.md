@@ -10,12 +10,17 @@ An actor is `(account, program)`, and its state is the program's slot in that ac
 | --- | --- | --- | --- | --- | --- |
 | Period | PDA of `period` | public | `PeriodState` | `Publish` (root call, signed by the oracle key); `Claim` (from participant) | `Spend` → nullifier |
 | Nullifier | PDA of `nf` | public | `Spent` | `Spend` (from period) | nothing |
-| Participant | user's private account | private | `ParticipationState` | `ProveClaim` (root call) | `Claim` → period |
+| Participant | user's private account | private | `ParticipationState` | `ProveClaim`, `Redeem` (root calls) | `Claim` → period; `Credit` → recipient |
+| Recipient | any public account the user chooses | public | `PublicPoints` | `Credit` (from participant, with the recipient's grant) | nothing |
 
 ```
  Publish                                  Claim                            Spend
  (root call, oracle-signed) ──▶ period ◀────────── participant     period ─────────▶ nullifier
                                (PDA)     (root call, private)                (one per nf, PDA)
+
+ Redeem                                   Credit
+ (root call, private) ──▶ participant ──────────────────▶ recipient
+                                       (recipient signed)  (public account)
 ```
 
 There is no oracle actor. The oracle is a hardcoded public key, `ORACLE_PUBLIC_KEY`, and the period actor checks its signature on each publication.
@@ -28,7 +33,7 @@ There is no oracle actor. The oracle is a hardcoded public key, `ORACLE_PUBLIC_K
 4. **The user claims.** The wallet sends `ProveClaim` (secrets and paths) to the user's private participant actor. Inside the proof, the participant checks each voucher is in the tree, adds one point per voucher to its own state, and sends `Claim` (nullifiers only) to the period actor.
 5. **The vouchers are spent.** The period actor checks the root is current and sends `Spend` to one nullifier actor per voucher. A voucher already claimed fails here, and the whole claim reverts.
 6. **Points accumulate privately**, per period, in the participant's state. Only the nullifiers and the period are public.
-7. **At the end of the testnet, the user redeems** by opening the participant account to show its points (deferred).
+7. **The user redeems.** The wallet sends `Redeem` (a recipient and an amount) to the participant, and the recipient, a public account of the user's choosing, signs the transaction. The participant checks the amount against its points left, adds it to its redeemed count, and sends `Credit` to the recipient's actor, which adds it to the recipient's public balance. Only the recipient and the amount are public.
 
 Section *Workflows* below gives each step in detail.
 
@@ -67,6 +72,10 @@ pub enum Message {
     ConfirmPublished { period: Period },
     // period → the period its first publication closes
     Close { period: Period },
+    // wallet → participant (private)
+    Redeem { recipient: AccountId, points: u64 },
+    // participant → recipient (crosses to public), carrying the recipient's grant
+    Credit { points: u64 },
 }
 ```
 
@@ -187,7 +196,15 @@ pub struct PeriodState { pub period: Period, pub revision: Revision, pub root: M
 pub struct Spent { pub period: Period }
 
 #[derive(BorshSerialize, BorshDeserialize, Default)]
-pub struct ParticipationState { pub points: BTreeMap<Period, Points> }
+pub struct ParticipationState { pub points: BTreeMap<Period, Points>, pub redeemed: u64 }
+
+impl ParticipationState {
+    /// Points earned and not yet redeemed.
+    pub fn redeemable(&self) -> u64;
+}
+
+#[derive(BorshSerialize, BorshDeserialize, Default)]
+pub struct PublicPoints { pub points: u64 }
 
 /// Decodes a state slot; `None` when empty. Panics on trailing bytes.
 pub fn decode<T: BorshDeserialize>(state: &[u8]) -> Option<T>;
@@ -209,6 +226,8 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
         Message::ConfirmPublished { period } => period::confirm_published(input, period),
         Message::Close { period } => period::close(input, period),
         Message::ProveClaim { period, root, leaf_count, openings } => participant::prove_claim(input, period, root, leaf_count, &openings),
+        Message::Redeem { recipient, points } => participant::redeem(input, recipient, points),
+        Message::Credit { points } => recipient::credit(input, points),
     }
 }
 ```
@@ -416,9 +435,9 @@ It doesn't use `write_once`: that accepts a second write of identical data, whic
 
 **Identity:** `(private account, program)`, the user's private account under this program. Any private account the user owns; a user may use one or several.
 
-**State:** `ParticipationState { points: BTreeMap<Period, Points> }`; empty until the first claim.
+**State:** `ParticipationState { points: BTreeMap<Period, Points>, redeemed: u64 }`; empty until the first claim.
 
-**Why it's private:** it receives the voucher secrets and Merkle paths. Run privately, they stay in the proof, and only the `Claim` it sends crosses to the public side.
+**Why it's private:** it receives the voucher secrets and Merkle paths. Run privately, they stay in the proof, and only the `Claim` it sends crosses to the public side. A redemption likewise shows only the `Credit` it sends.
 
 ```rust
 // participant.rs
@@ -485,7 +504,65 @@ pub fn prove_claim(
 }
 ```
 
-The handler can't tell whether it is running privately. If a wallet sent `ProveClaim` to a public account's actor, the secrets would be published. The wallet must only ever send it as a privacy-preserving transaction rooted at a private account.
+```rust
+/// Moves `points` of the participant's redeemable points to `recipient`, which must have signed.
+pub fn redeem(input: &ReceiveInput, recipient: AccountId, points: u64) -> Response {
+    assert!(input.from.is_none(), "a redemption is only called directly");
+    assert!(
+        input.is_authorized(),
+        "the participant account's owner must authorize the redemption"
+    );
+    assert!(points > 0, "a redemption moves at least one point");
+
+    let mut state: ParticipationState = decode(&input.pre_state).unwrap_or_default();
+    let redeemable = state.redeemable();
+    assert!(
+        points <= redeemable,
+        "only {redeemable} points are left to redeem"
+    );
+    state.redeemed = state
+        .redeemed
+        .checked_add(points)
+        .expect("redeemed points fit in u64");
+
+    let to = Actor::new(recipient, input.receiver.program_account_id);
+    Response::set_state(encode(&state))
+        .send(SyncMessage::new(to, &Message::Credit { points }).with_grants([to]))
+}
+```
+
+The participant can attach the grant over `Actor(recipient, program)` only if it holds it, and it holds it only if the recipient signed the transaction: a private root receives the grants of the transaction's public signers. Otherwise the runtime refuses the message (`UnheldGrant`) and the redemption fails.
+
+The handlers can't tell whether they are running privately. If a wallet sent `ProveClaim` to a public account's actor, the secrets would be published; a public `Redeem` would show which participant redeemed. The wallet must only ever send them as privacy-preserving transactions rooted at a private account.
+
+## Recipient actor
+
+**Identity:** `(public account, program)`, any public account the user names as a redemption's recipient: a fresh one per redemption, or one reused across them. It need not exist on chain beforehand: its signature admits it, and creates it.
+
+**State:** `PublicPoints { points: u64 }`; empty until the first credit.
+
+```rust
+// recipient.rs
+/// Adds redeemed points to the recipient, which must have authorized them.
+pub fn credit(input: &ReceiveInput, points: u64) -> Response {
+    assert!(
+        input.from_own_program(),
+        "only a participant credits redeemed points"
+    );
+    assert!(
+        input.is_authorized(),
+        "the recipient must authorize the points it receives"
+    );
+    let mut state: PublicPoints = decode(&input.pre_state).unwrap_or_default();
+    state.points = state
+        .points
+        .checked_add(points)
+        .expect("public points fit in u64");
+    Response::set_state(encode(&state))
+}
+```
+
+The grant check keeps credits off every account that can't sign. The program's period and nullifier PDAs have no key, so no transaction can carry their grant, and no redemption can write into one and break it. An account whose actor holds other state, such as a public participant's, fails to decode as `PublicPoints`, and the credit fails.
 
 ## Trust between actors
 
@@ -496,8 +573,9 @@ The handler can't tell whether it is running privately. If a wallet sent `ProveC
 | Period (`ConfirmPublished`, `Close`) | from any actor of this program | only `period::publish` sends them, on a first publication |
 | Nullifier | from any actor of this program; empty state | only `period::claim` sends `Spend`, after checking the root |
 | Participant | root call, authorized | the private account's owner |
+| Recipient (`Credit`) | from any actor of this program, carrying a grant over the recipient | only `participant::redeem` sends `Credit`, after debiting its points; the grant, only if the recipient signed |
 
-The two "only X sends Y" rules are properties of the program's code, not of the runtime. Any change that makes another handler send `Claim` or `Spend` breaks soundness.
+The "only X sends Y" rules are properties of the program's code, not of the runtime. Any change that makes another handler send `Claim`, `Spend` or `Credit` breaks soundness.
 
 ## Workflows
 
@@ -574,14 +652,36 @@ Public: the period, the root, the k nullifiers (and so k). Private: the particip
 | Claim period k once period k + 2 is published | period | the period is closed |
 | Fix a closed period | period | the period is closed |
 | Publish period n before period n − 1 | period n − 1 | `ConfirmPublished`: not published |
+| Redeem more points than earned and not yet redeemed | participant | `redeemable()` is too small |
+| Redeem to an account that didn't sign, or to one of the program's PDAs | runtime | the participant doesn't hold the recipient's grant |
+| Send `Credit` directly | recipient | not from the program's own actor |
 
 ### 6. Read points (user)
 
-The wallet syncs the participant's private account and decodes `ParticipationState`. No network call is needed beyond the sync.
+The wallet syncs the participant's private account and decodes `ParticipationState`: points per period, those redeemed, and so those left. No network call is needed beyond the sync. A recipient's balance is its public actor state.
 
-### 7. Redeem (end of testnet, deferred)
+### 7. Redeem (user)
 
-The user opens the participant's private account to get paid. The opening must prove the account's current state, not an earlier commitment with fewer points, and must count only once. The design depends on the payout process; see *Deferred* in the implementation plan.
+Off-chain, in the wallet:
+1. Pick the recipient, a public account whose key the wallet holds: a new one (`create_new_account_public`) or one used before.
+2. Check the amount against the participant's points left.
+
+On-chain, one privacy-preserving transaction rooted at the participant actor, presented blinded with a fresh factor. It declares the participant as a private signer for the participation program, the recipient's actor `(recipient, program)` as a public signer, and the fee payer. The recipient signs it.
+
+```
+                       ┌──────────── private (inside the proof) ────────────┐
+wallet ── Redeem ────▶ │ participant: points ≤ redeemable(),                 │
+  {recipient, points}  │              redeemed += points                     │
+                       └─────────────────────┬───────────────────────────────┘
+                                             │ Credit {points}, with the recipient's grant
+                                             ▼
+                               recipient: from own program, authorized,
+                                          balance += points
+```
+
+Any failure reverts the whole transaction. Each redemption spends the participant's current private commitment and creates the next, so replaying one fails like any double spend of a private account.
+
+Public: the recipient, the amount, and the recipient's balance. Private: the participant's account, its points, what it redeemed before. Paying the fee from a private account keeps it so; a public payer is linked to the redemption, and the recipient paying its own fee shows nothing new. Redemptions to the same recipient can be linked to each other through it, and an amount can be matched against the claims' public nullifier counts: choosing fresh recipients, amounts and timing is the user's.
 
 ## Points to check in review
 
