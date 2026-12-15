@@ -204,6 +204,18 @@ impl BedrockNode {
             .current_slot)
     }
 
+    /// The height of the node's tip: no node can have issued more vouchers than this, plus the ones
+    /// it burnt on proposals that didn't land.
+    pub async fn height(&self) -> Result<u64> {
+        Ok(self
+            .client
+            .consensus_info(self.url.clone())
+            .await
+            .context("failed to read the node's consensus info")?
+            .cryptarchia_info
+            .height)
+    }
+
     /// `period`'s vouchers under `schedule`, once the node has finalized all its slots.
     pub async fn period_vouchers(
         &self,

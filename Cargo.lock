@@ -8185,8 +8185,13 @@ name = "participation_wallet"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ark-bn254",
+ "ark-ff",
  "borsh",
+ "hex",
  "lee",
+ "logos-blockchain-core",
+ "logos-blockchain-poseidon2",
  "participation_core",
  "participation_methods",
  "rand 0.8.8",

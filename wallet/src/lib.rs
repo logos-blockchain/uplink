@@ -19,6 +19,7 @@ use participation_core::{
 };
 
 pub mod lez;
+pub mod vouchers;
 
 /// The nullifiers this wallet knows are spent: claimed by it, or found claimed elsewhere. Kept in a
 /// file next to the wallet's storage, so a claim never resubmits them.
