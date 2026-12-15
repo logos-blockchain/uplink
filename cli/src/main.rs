@@ -24,7 +24,7 @@ use participation_oracle::{
 };
 use participation_wallet::{
     ClaimedRecord, PeriodClosed, claim,
-    lez::{FeePayer, LezBackend, points},
+    lez::{FeePayer, LezBackend, participation, public_points},
     vouchers::MasterKey,
 };
 use url::Url;
@@ -62,10 +62,33 @@ enum Command {
         #[arg(long)]
         record: Option<PathBuf>,
     },
-    /// The participant's points, per period.
+    /// The participant's points, per period, and those redeemed and left.
     Points {
         #[arg(long)]
         participant: AccountId,
+    },
+    /// Create a public account in the wallet to redeem points to, and print its id.
+    NewRecipient,
+    /// Redeem the participant's points to a public account of the wallet, which signs to receive
+    /// them.
+    Redeem {
+        #[arg(long)]
+        participant: AccountId,
+        /// The public account the points go to.
+        #[arg(long)]
+        to: AccountId,
+        /// How many points. Defaults to every point left.
+        #[arg(long)]
+        points: Option<u64>,
+        /// A public account in the wallet paying the fee. Without it, the wallet pays from the
+        /// redemption's private accounts.
+        #[arg(long)]
+        payer: Option<AccountId>,
+    },
+    /// The points redeemed to a public account.
+    PublicPoints {
+        #[arg(long)]
+        account: AccountId,
     },
 }
 
@@ -175,12 +198,48 @@ async fn main() -> Result<()> {
             );
         }
         Command::Points { participant } => {
-            let per_period = points(&wallet, args.program, participant).await?;
-            let total: u64 = per_period.values().map(|&p| u64::from(p)).sum();
-            for (period, earned) in &per_period {
+            let state = participation(&wallet, args.program, participant).await?;
+            let total: u64 = state.points.values().map(|&p| u64::from(p)).sum();
+            for (period, earned) in &state.points {
                 println!("period {period}: {earned}");
             }
             println!("total: {total}");
+            println!("redeemed: {}", state.redeemed);
+            println!("left: {}", state.redeemable());
+        }
+        Command::NewRecipient => {
+            let (account, _) = wallet.create_new_account_public(None);
+            wallet.store_persistent_data()?;
+            println!("{account}");
+        }
+        Command::Redeem {
+            participant,
+            to,
+            points,
+            payer,
+        } => {
+            let left = participation(&wallet, args.program, participant)
+                .await?
+                .redeemable();
+            let points = points.unwrap_or(left);
+            ensure!(points > 0, "the participant has no points left to redeem");
+            ensure!(
+                points <= left,
+                "the participant has only {left} points left to redeem"
+            );
+            let mut backend = LezBackend {
+                wallet: &mut wallet,
+                program: args.program,
+                participant,
+                fee_payer: payer.map(FeePayer::Public),
+                fee_params: FeeParams::default(),
+            };
+            backend.redeem(to, points).await?;
+            backend.wallet.store_persistent_data()?;
+            println!("redeemed {points} points to {to}");
+        }
+        Command::PublicPoints { account } => {
+            println!("{}", public_points(&wallet, args.program, account).await?);
         }
     }
     Ok(())
