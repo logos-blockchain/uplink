@@ -22,8 +22,8 @@ use lee_core::{
     to_frame,
 };
 use participation_core::{
-    MAX_CLAIM_VOUCHERS, MerkleIndex, Message, Nullifier, Opening, PeriodState, VoucherCm,
-    VoucherSecret,
+    MAX_CLAIM_VOUCHERS, MerkleIndex, Message, Nullifier, Opening, ParticipationState, PeriodState,
+    PublicPoints, VoucherCm, VoucherSecret,
     actors::{nullifier_actor, period_actor},
     encode,
     merkle::MerkleTree,
@@ -259,6 +259,53 @@ fn a_publication_fits_the_budget() {
     ));
     println!("Publish: {publish} cycles");
     assert!(publish < CYCLE_BUDGET / CLAIM_SHARE_OF_BUDGET);
+}
+
+// A redemption sums the points of every period the participant claimed in, so its cost grows with
+// them: at the default three-minute periods, 10,000 periods is about three weeks of claiming.
+#[test]
+fn a_redemption_fits_the_budget() {
+    let limit = CYCLE_BUDGET / CLAIM_SHARE_OF_BUDGET;
+    let recipient = AccountId::new([7; 32]);
+    for periods in [1_u32, 1_000, 10_000] {
+        let state = ParticipationState {
+            points: (0..periods).map(|period| (period, 3)).collect(),
+            redeemed: 1,
+        };
+        let cost = run(&deliver(
+            Actor::new(AccountId::new([4; 32]), program_id()),
+            None,
+            true,
+            encode(&state),
+            &Message::Redeem {
+                recipient,
+                points: 2,
+            },
+        ));
+        println!(
+            "Redeem over {periods:>6} periods: {:>10} user cycles, {:>2} segments, {:>10} proved \
+             cycles, about {:>4} s to prove on the i7-1270P",
+            cost.user,
+            cost.segments,
+            cost.proved,
+            cost.prove_seconds()
+        );
+        assert!(
+            cost.user < limit,
+            "a redemption over {periods} periods takes {} cycles, over {limit}",
+            cost.user
+        );
+    }
+
+    let credit = cycles(&deliver(
+        Actor::new(recipient, program_id()),
+        Some(Actor::new(AccountId::new([4; 32]), program_id())),
+        true,
+        encode(&PublicPoints { points: 5 }),
+        &Message::Credit { points: 2 },
+    ));
+    println!("Credit: {credit} cycles");
+    assert!(credit < limit);
 }
 
 // One voucher on a 20-level path, its root folded from the path itself: the guest does the same

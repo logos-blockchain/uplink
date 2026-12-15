@@ -23,7 +23,19 @@ The public part of a claim, which the sequencer runs and nothing proves:
 | Public part of a 16-voucher claim | 250,404 |
 | `Publish` (Ed25519 verification, and on a first publication two messages to earlier periods) | 942,507 |
 
-The tests require a full claim's private and public parts, and a publication, each to fit in a quarter of LEE's default 32M-cycle budget.
+## Redemptions
+
+A redemption opens no vouchers, but it decodes the participant's state and sums its points over every period it claimed in, so its cost grows with those periods:
+
+| `Redeem` | User cycles | Segments | Proved cycles |
+| --- | ---: | ---: | ---: |
+| 1 period | 13,901 | 1 | 65,536 |
+| 1,000 periods | 239,634 | 1 | 524,288 |
+| 10,000 periods | 2,370,624 | 4 | 3,211,264 |
+
+At the default three-minute periods, 10,000 periods is about three weeks of claiming. A claim decodes and rewrites the same state, so it carries the same growth on top of its vouchers. The recipient's `Credit`, the public part, takes 12,500 cycles.
+
+The tests require a full claim's private and public parts, a redemption over 10,000 periods, and a publication, each to fit in a quarter of LEE's default 32M-cycle budget.
 
 ## Real proving
 
