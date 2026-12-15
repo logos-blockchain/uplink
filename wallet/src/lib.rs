@@ -21,6 +21,19 @@ use participation_core::{
 pub mod lez;
 pub mod vouchers;
 
+/// A claim's period closed: its claims are over, and what it had not claimed is lost. A claim
+/// returns it for a period found closed before or between its batches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeriodClosed(pub Period);
+
+impl core::fmt::Display for PeriodClosed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "period {}'s claims have closed", self.0)
+    }
+}
+
+impl core::error::Error for PeriodClosed {}
+
 /// The nullifiers this wallet knows are spent: claimed by it, or found claimed elsewhere. Kept in a
 /// file next to the wallet's storage, so a claim never resubmits them.
 #[derive(Debug)]
@@ -145,7 +158,9 @@ async fn ensure_current(
     let Some(state) = backend.period_state(period).await? else {
         bail!("period {period} is not published");
     };
-    ensure!(!state.closed, "period {period}'s claims have closed");
+    if state.closed {
+        return Err(PeriodClosed(period).into());
+    }
     ensure!(
         (state.root, state.leaf_count) == (root, leaf_count),
         "period {period}'s root was replaced (revision {}): get paths under the current root",
@@ -366,7 +381,7 @@ mod tests {
             ..fake.state.clone().unwrap()
         });
         let error = run(&mut fake, &mut setup).await.unwrap_err();
-        assert!(error.to_string().contains("claims have closed"), "{error}");
+        assert_eq!(error.downcast_ref(), Some(&PeriodClosed(3)), "{error}");
         assert!(fake.submitted.is_empty());
         assert!(!setup.record.contains(&nullifier(&setup.openings[0].secret)));
     }
@@ -379,7 +394,7 @@ mod tests {
         fake.close_after = Some(1);
 
         let error = run(&mut fake, &mut setup).await.unwrap_err();
-        assert!(error.to_string().contains("claims have closed"), "{error}");
+        assert_eq!(error.downcast_ref(), Some(&PeriodClosed(3)), "{error}");
         // The first batch landed and is recorded; the second failed on the closed period and was
         // not halved, nor taken for vouchers claimed elsewhere.
         assert_eq!(fake.submitted, vec![MAX_CLAIM_VOUCHERS, 4]);

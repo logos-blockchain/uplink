@@ -1,6 +1,7 @@
 #![expect(
     clippy::print_stdout,
-    reason = "This is a CLI application, printing to stdout is expected and convenient"
+    clippy::print_stderr,
+    reason = "This is a CLI application, printing to stdout and stderr is expected and convenient"
 )]
 
 //! `participation`: a node operator's side of the participation program, over a LEZ wallet.
@@ -22,7 +23,7 @@ use participation_oracle::{
     period_state,
 };
 use participation_wallet::{
-    ClaimedRecord, claim,
+    ClaimedRecord, PeriodClosed, claim,
     lez::{FeePayer, LezBackend, points},
     vouchers::MasterKey,
 };
@@ -133,12 +134,16 @@ async fn main() -> Result<()> {
                 fee_payer: payer.map(FeePayer::Public),
                 fee_params: FeeParams::default(),
             };
+            // Oldest first, as the oldest closes first. A period that fails doesn't stop the
+            // later ones: claims close two periods on, so a period can close between reading its
+            // state and claiming it, and the next period is still worth claiming.
+            let mut failed = Vec::new();
             for found in periods {
                 let period = found.state.period;
                 if found.state.closed || found.openings.is_empty() {
                     continue;
                 }
-                let report = claim(
+                let claimed = claim(
                     &mut backend,
                     &mut record,
                     period,
@@ -146,15 +151,28 @@ async fn main() -> Result<()> {
                     found.tree.leaf_count(),
                     found.openings,
                 )
-                .await
-                .with_context(|| format!("failed to claim period {period}"))?;
-                println!(
-                    "period {period}: claimed {}, already claimed by this wallet {}, claimed \
-                     elsewhere {}",
-                    report.claimed, report.already_recorded, report.claimed_elsewhere
-                );
+                .await;
+                match claimed {
+                    Ok(report) => println!(
+                        "period {period}: claimed {}, already claimed by this wallet {}, claimed \
+                         elsewhere {}",
+                        report.claimed, report.already_recorded, report.claimed_elsewhere
+                    ),
+                    Err(error) if error.downcast_ref::<PeriodClosed>().is_some() => println!(
+                        "period {period}: closed before its claim landed; what it had not claimed \
+                         is lost"
+                    ),
+                    Err(error) => {
+                        eprintln!("period {period}: the claim failed: {error:#}");
+                        failed.push(period);
+                    }
+                }
             }
-            wallet.store_persistent_data()?;
+            backend.wallet.store_persistent_data()?;
+            ensure!(
+                failed.is_empty(),
+                "the claims of periods {failed:?} failed; run `claim` again to retry them"
+            );
         }
         Command::Points { participant } => {
             let per_period = points(&wallet, args.program, participant).await?;
