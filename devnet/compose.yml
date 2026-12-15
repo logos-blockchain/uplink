@@ -1,15 +1,15 @@
-# The participation devnet: four Logos blockchain nodes, a LEZ sequencer on node-0, and the
-# participation oracle. `just devnet init` writes the configs this reads from state/; see
+# The participation devnet: four Logos blockchain nodes on the published node image, a LEZ
+# sequencer on node-0, and the participation oracle. `just devnet init` writes the configs this reads from state/; see
 # devnet/README.md.
 
 name: participation-devnet
 
 x-node: &node
-  image: participation-devnet/blockchain
-  build:
-    context: .
-    dockerfile: docker/blockchain.Dockerfile
-  command: ["/config/config.yaml", "--deployment", "/config/deployment.yaml"]
+  # The published node image: logosctl with the blockchain_module from the Logos catalog, started
+  # on the devnet's config and deployment by node-entrypoint.sh.
+  image: ghcr.io/logos-blockchain/logos-blockchain-node:0.4.2
+  entrypoint: ["/devnet/node-entrypoint.sh"]
+  environment: { LANG: C.UTF-8 }
   restart: unless-stopped
 
 services:
@@ -19,6 +19,7 @@ services:
       - ./state/config/node-0/config.yaml:/config/config.yaml:ro
       - ./state/config/deployment.yaml:/config/deployment.yaml:ro
       - ./state/data/node-0:/data
+      - ./docker/node-entrypoint.sh:/devnet/node-entrypoint.sh:ro
     ports: ["127.0.0.1:18080:18080"]
     networks: { devnet: { ipv4_address: 172.28.0.10 } }
 
@@ -28,6 +29,7 @@ services:
       - ./state/config/node-1/config.yaml:/config/config.yaml:ro
       - ./state/config/deployment.yaml:/config/deployment.yaml:ro
       - ./state/data/node-1:/data
+      - ./docker/node-entrypoint.sh:/devnet/node-entrypoint.sh:ro
     ports: ["127.0.0.1:18081:18080"]
     networks: { devnet: { ipv4_address: 172.28.0.11 } }
 
@@ -37,6 +39,7 @@ services:
       - ./state/config/node-2/config.yaml:/config/config.yaml:ro
       - ./state/config/deployment.yaml:/config/deployment.yaml:ro
       - ./state/data/node-2:/data
+      - ./docker/node-entrypoint.sh:/devnet/node-entrypoint.sh:ro
     ports: ["127.0.0.1:18082:18080"]
     networks: { devnet: { ipv4_address: 172.28.0.12 } }
 
@@ -46,6 +49,7 @@ services:
       - ./state/config/node-3/config.yaml:/config/config.yaml:ro
       - ./state/config/deployment.yaml:/config/deployment.yaml:ro
       - ./state/data/node-3:/data
+      - ./docker/node-entrypoint.sh:/devnet/node-entrypoint.sh:ro
     ports: ["127.0.0.1:18083:18080"]
     networks: { devnet: { ipv4_address: 172.28.0.13 } }
 

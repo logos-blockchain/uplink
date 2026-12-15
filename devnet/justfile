@@ -19,9 +19,12 @@ participation := "RISC0_DEV_MODE=1 BEDROCK_NODE=http://127.0.0.1:18080 PARTICIPA
 default:
     @{{self}} --list
 
-# Build the devnet's images: the node, the LEZ sequencer and the oracle.
+# Build the devnet's own images (the genesis generator, the LEZ sequencer and the oracle) and pull
+# the published node image.
 build:
+    docker build -t participation-devnet/genesis -f "{{source_directory()}}/docker/genesis.Dockerfile" "{{source_directory()}}"
     {{compose}} build
+    {{compose}} pull node-0
 
 # Write a fresh genesis, the sequencer's home and the actors' wallets under state/.
 init:
@@ -30,7 +33,7 @@ init:
     if [ -e "{{state}}" ]; then echo "{{state}} exists; run \`just devnet reset\` first" >&2; exit 1; fi
     mkdir -p "{{state}}/config"
     for dir in node-0 node-1 node-2 node-3; do mkdir -p "{{state}}/data/$dir"; done
-    docker run --rm --entrypoint devnet_config -v "{{state}}/config:/out" participation-devnet/blockchain --out /out
+    docker run --rm -v "{{state}}/config:/out" participation-devnet/genesis --out /out
     {{devnet_tool}} init --state "{{state}}"
 
 # Start the devnet, deploy the participation program and start the oracle. Runs `init` the first time.

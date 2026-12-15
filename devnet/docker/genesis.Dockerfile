@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 #
-# The Logos blockchain node at Bedrock 0.4.2, with the devnet's config generator
-# built alongside it in the node's own workspace. Build context: devnet/.
+# The devnet's genesis generator, built in the node's own workspace at Bedrock 0.4.2: the one piece
+# of the devnet the Logos catalog has no build of. The nodes themselves run the published node
+# image. `just devnet init` runs this once. Build context: devnet/.
 
 FROM rust:1-trixie AS builder
 
@@ -18,24 +19,21 @@ RUN git init -q . \
 
 COPY genesis/devnet_config.rs tools/blockchain-tools/src/bin/devnet_config.rs
 
-# `testing` lets the node and the generator serialize KMS keys into configs.
+# `testing` lets the generator serialize KMS keys into the configs; any node can read them back. It
+# is the node package's feature, so the node is selected too, though only the generator is built.
 RUN --mount=type=cache,id=uplink-devnet-blockchain-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=uplink-devnet-blockchain-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=uplink-devnet-blockchain-target,target=/src/target \
-    cargo build --release \
-        -p logos-blockchain-node --bin logos-blockchain-node \
-        -p logos-blockchain-tools --bin devnet_config \
+    cargo build --release -p logos-blockchain-tools -p logos-blockchain-node --bin devnet_config \
         --features logos-blockchain-node/testing \
-    && cp target/release/logos-blockchain-node target/release/devnet_config /usr/local/bin/
+    && cp target/release/devnet_config /usr/local/bin/
 
 FROM debian:trixie-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libssl3t64 libstdc++6 curl \
+    ca-certificates libssl3t64 libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /usr/local/bin/logos-blockchain-node /usr/local/bin/devnet_config /usr/local/bin/
+COPY --from=builder /usr/local/bin/devnet_config /usr/local/bin/
 
-WORKDIR /data
-ENV POL_PROOF_DEV_MODE=true
-ENTRYPOINT ["logos-blockchain-node"]
+ENTRYPOINT ["devnet_config"]

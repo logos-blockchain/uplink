@@ -6,7 +6,7 @@ node-0, and the participation oracle, all in Docker. Each node's operator acts t
 
 | Service | What it is | Host port |
 |---|---|---|
-| `node-0` … `node-3` | Logos blockchain nodes, Bedrock 0.4.2 | 18080 … 18083 (HTTP API) |
+| `node-0` … `node-3` | Logos blockchain nodes: the published node image (`ghcr.io/logos-blockchain/logos-blockchain-node:0.4.2`, logosctl running the catalog's `blockchain_module` 0.4.2) | 18080 … 18083 (HTTP API) |
 | `sequencer` | LEZ v0.4.1 sequencer, built from source; creates the LEZ channel on node-0 | 3040 |
 | `oracle` | `participation-oracle run`, publishing each period's vouchers once node-0 finalizes it | |
 
@@ -24,11 +24,12 @@ node-0, and the participation oracle, all in Docker. Each node's operator acts t
 
 ## Running it
 
-You need Docker and `just`. The first build takes a while (each image compiles its project in
-Rust); later builds reuse the cargo caches.
+You need Docker and `just`. The nodes run the published node image; the genesis generator, the
+sequencer and the oracle are built from source, so the first build takes a while, and later builds
+reuse the cargo caches.
 
 ```sh
-just devnet build   # build the node, sequencer and oracle images
+just devnet build   # pull the node image; build the generator, sequencer and oracle images
 just devnet up      # write a genesis, start everything, deploy the program, start the oracle
 just devnet logs    # follow the oracle as it publishes each period
 ```
@@ -74,6 +75,14 @@ Other recipes: `just devnet logs <service>`, `just devnet ps`, `just devnet part
 `just devnet wallet deployer account list`).
 
 ## Known quirks
+
+- **Restarting the nodes can fork one off for good.** With k = 2 a block is final a few seconds
+  after it lands, so a node that leads blocks before it reconnects after a restart finalizes its own
+  fork and never syncs back ("Start block not found" in its log), and its vouchers stop counting.
+  `just devnet nodes` shows it behind the others; `just devnet reset` and `up` start over.
+- **The genesis generator is built from source.** It is the devnet's own code, compiled in the
+  node's workspace (`docker/genesis.Dockerfile`), so the catalog has no build of it. `init` runs it
+  once; `docker/node-entrypoint.sh` then starts each node's `blockchain_module` on its output.
 
 - **The sequencer is built from source.** LEZ publishes a logosctl image
   (`lez/sequencer/service/logosctl/Dockerfile`, `sequencer_service-logosctl`), but it installs
