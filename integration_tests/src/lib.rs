@@ -143,3 +143,22 @@ pub async fn claim_into(
     .await
     .context("the claim should run")
 }
+
+/// Redeems `points` of `participant`'s to `recipient`, a public account of the wallet.
+pub async fn redeem_from(
+    ctx: &mut TestContext,
+    program: AccountId,
+    participant: &Participant,
+    recipient: AccountId,
+    points: u64,
+) -> Result<()> {
+    LezBackend {
+        wallet: ctx.wallet_mut(),
+        program,
+        participant: participant.account,
+        fee_payer: participant.fee_payer,
+        fee_params: FeeParams::default(),
+    }
+    .redeem(recipient, points)
+    .await
+}
