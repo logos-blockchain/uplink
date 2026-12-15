@@ -1,0 +1,30 @@
+[package]
+name = "participation_devnet"
+version = "0.1.0"
+edition = "2024"
+license = { workspace = true }
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "participation-devnet"
+path = "src/main.rs"
+
+[dependencies]
+lee.workspace = true
+participation_core.workspace = true
+participation_methods.workspace = true
+participation_oracle.workspace = true
+program_loader_core.workspace = true
+sequencer_service_rpc = { workspace = true, features = ["client"] }
+test_fixtures.workspace = true
+wallet.workspace = true
+
+anyhow.workspace = true
+clap.workspace = true
+hex.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true

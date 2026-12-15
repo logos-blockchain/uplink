@@ -9,12 +9,17 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+ark-bn254.workspace = true
+ark-ff.workspace = true
 borsh.workspace = true
+hex.workspace = true
 lee.workspace = true
+logos-blockchain-poseidon2.workspace = true
 participation_core.workspace = true
 participation_methods.workspace = true
 rand.workspace = true
 wallet.workspace = true
 
 [dev-dependencies]
+logos-blockchain-core.workspace = true
 tokio.workspace = true

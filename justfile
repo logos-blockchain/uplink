@@ -41,3 +41,6 @@ test:
 # Format with the same nightly rustfmt LEZ uses; rustfmt.toml needs unstable options.
 fmt:
     cargo +nightly-2026-10-08 fmt --all
+
+# The local devnet: `just devnet` lists its recipes.
+mod devnet
