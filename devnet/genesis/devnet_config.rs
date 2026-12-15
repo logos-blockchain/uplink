@@ -1,5 +1,5 @@
-//! Generates the uplink devnet: a genesis with no Blend providers, a deployment, and one node
-//! config per node.
+//! Generates the participation devnet: a genesis with no Blend providers and the stake split evenly
+//! across the nodes' leader notes, a deployment, and one node config per node.
 //!
 //! Built inside the Logos blockchain workspace (see `devnet/docker/blockchain.Dockerfile`), where
 //! it drives the same config generation the node's own multi-node tests use. Every key is derived
@@ -22,7 +22,7 @@ use lb_config::{
     preparation::{PreparedNetwork, prepare_network},
 };
 use lb_core::mantle::GenesisTime;
-use lb_key_management_system_keys::keys::{Ed25519Key, Key, ZkKey};
+use lb_key_management_system_keys::keys::{Key, ZkKey};
 use lb_node::config::deployment::DeploymentSettings;
 use lb_utils::yaml::{OnUnknownKeys, deserialize_value_from_reader};
 use logos_blockchain_tools::set_at_path;
@@ -43,9 +43,10 @@ struct Args {
     /// Notes of the key the LEZ sequencer pays its inscriptions from, held by every node.
     #[arg(long, default_value_t = 32)]
     sequencer_funding_notes: usize,
-    /// Percentage of all genesis stake given to node 0's leader note.
-    #[arg(long, default_value_t = 99)]
-    node_0_stake_percent: u64,
+    /// Percentage of all genesis stake held by the nodes' leader notes, split evenly between them,
+    /// so that every node proposes blocks and earns vouchers.
+    #[arg(long, default_value_t = 90)]
+    leader_stake_percent: u64,
 }
 
 const NETWORK_PORT: u16 = 3000;
@@ -58,6 +59,8 @@ const DEPLOYMENT_OVERRIDES: &[(&str, &str)] = &[
     ("eras.0.cryptarchia.security_param", "2"),
     ("eras.0.cryptarchia.slot_activation_coeff.numerator", "1"),
     ("eras.0.cryptarchia.slot_activation_coeff.denominator", "2"),
+    // At most ⌊0.6k⌋ blocks, which k = 2 makes one.
+    ("eras.0.cryptarchia.uncle_reference_window_in_block", "1"),
     ("eras.0.blend.common.num_blend_layers", "1"),
     // The smallest Blend network that blends: with fewer members the nodes broadcast instead.
     ("eras.0.blend.common.minimum_network_size", "2"),
@@ -70,7 +73,7 @@ const DEPLOYMENT_OVERRIDES: &[(&str, &str)] = &[
 fn node_id(index: usize) -> [u8; 32] {
     let mut id = [0; 32];
     id[0] = u8::try_from(index).expect("node index fits in a byte").strict_add(1);
-    id[1..8].copy_from_slice(b"uplink-");
+    id[1..8].copy_from_slice(b"partic-");
     id
 }
 
@@ -94,10 +97,10 @@ fn main() -> Result<()> {
         wallets.len(),
         &wallets,
         SdpFundingConfig::default(),
-        Some("uplink-devnet"),
+        Some("participation-devnet"),
         genesis_time,
     );
-    give_node_0_stake(&mut prepared, args.node_0_stake_percent, genesis_time)?;
+    split_leader_stake(&mut prepared, args.leader_stake_percent, genesis_time)?;
     let configs = create_general_configs_from_prepared_network(
         &prepared,
         &NetworkParams::default(),
@@ -121,7 +124,8 @@ fn main() -> Result<()> {
 
     let address = |index: usize| format!("{}{}", args.ip_prefix, 10 + index);
     for (index, config) in configs.into_iter().enumerate() {
-        let blend_note = config.consensus_config.blend_note.note_id;
+        // The node's wallet derives its voucher secrets from this key, so its operator claims with it.
+        let voucher_master_key = hex(&lb_groth16::fr_to_bytes(config.consensus_config.known_key.as_fr()));
         let mut user = yaml(&create_node_user_config(config))?;
         let peers: Vec<Value> = (0..index)
             .map(|peer| Value::from(format!("/ip4/{}/udp/{NETWORK_PORT}/quic-v1", address(peer))))
@@ -151,15 +155,9 @@ fn main() -> Result<()> {
         fs::create_dir_all(&dir)?;
         fs::write(dir.join("config.yaml"), serde_yaml::to_string(&user)?)?;
 
-        // What the devnet's scripts need to act as this node's operator.
-        let provider = Ed25519Key::from_bytes(&ids[index]);
-        fs::write(dir.join("node.key"), hex(&ids[index]))?;
-        fs::write(dir.join("provider_id"), hex(provider.public_key().as_bytes()))?;
-        fs::write(dir.join("blend_note_id"), scalar(&blend_note)?)?;
-        fs::write(
-            dir.join("locator"),
-            format!("/ip4/{}/udp/{BLEND_PORT}/quic-v1", address(index)),
-        )?;
+        // What the devnet's scripts need to act as this node's operator: the key `!Zk` names in
+        // its config's KMS, as the operator would paste it.
+        fs::write(dir.join("voucher_master_key"), voucher_master_key)?;
     }
     fs::write(
         args.out.join("sequencer_funding_key"),
@@ -173,30 +171,37 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Raises node 0's leader note so it holds `percent` of all genesis stake. The ledger's initial
-/// total stake is the sum of every genesis note, so the rest is shared by the other nodes' leader
-/// notes and every service and wallet note, the sequencer's funding included.
-fn give_node_0_stake(
+/// Sets every node's leader note to an equal share of `percent` of all genesis stake. The ledger's
+/// initial total stake is the sum of every genesis note, so the rest is every service and wallet
+/// note, the sequencer's funding included.
+fn split_leader_stake(
     prepared: &mut PreparedNetwork,
     percent: u64,
     genesis_time: GenesisTime,
 ) -> Result<()> {
-    anyhow::ensure!((1..100).contains(&percent), "node 0's stake must be 1 to 99 percent");
-    let leader = prepared.consensus.regular_note_keys[0].to_public_key();
+    anyhow::ensure!((1..100).contains(&percent), "the leaders' stake must be 1 to 99 percent");
+    let leaders: Vec<_> = prepared
+        .consensus
+        .regular_note_keys
+        .iter()
+        .map(ZkKey::to_public_key)
+        .collect();
     let mut transfer = prepared.genesis.genesis_tx().transfer().operation().clone();
     let rest: u64 = transfer
         .outputs
         .iter()
-        .filter(|note| note.pk != leader)
+        .filter(|note| !leaders.contains(&note.pk))
         .map(|note| note.value)
         .sum();
-    let stake = rest
+    let each = rest
         .checked_mul(percent)
-        .map(|scaled| scaled / (100 - percent))
-        .context("node 0's stake overflows")?;
-    let mut outputs = (&mut transfer.outputs).into_iter().filter(|note| note.pk == leader);
-    outputs.next().context("node 0 has no leader note")?.value = stake;
-    anyhow::ensure!(outputs.next().is_none(), "node 0 has more than one leader note");
+        .map(|scaled| scaled / (100 - percent) / u64::try_from(leaders.len()).unwrap_or(1))
+        .context("the leaders' stake overflows")?;
+    for leader in &leaders {
+        let mut notes = (&mut transfer.outputs).into_iter().filter(|note| note.pk == *leader);
+        notes.next().context("a node has no leader note")?.value = each;
+        anyhow::ensure!(notes.next().is_none(), "a node has more than one leader note");
+    }
 
     for note in prepared
         .consensus
@@ -211,7 +216,7 @@ fn give_node_0_stake(
     prepared.genesis = create_genesis_block_with_declarations(
         transfer,
         Vec::new(),
-        Some("uplink-devnet"),
+        Some("participation-devnet"),
         genesis_time,
     );
     Ok(())

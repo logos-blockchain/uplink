@@ -1,116 +1,106 @@
-# Uplink devnet
+# Participation devnet
 
-A local network to try the whole uplink flow on: four Logos blockchain nodes, a LEZ sequencer and
-indexer on node-0, and the uplink oracle, all in Docker. Each node's operator acts through
-`just devnet` recipes from the host, and `just devnet dashboard` shows what the chains hold.
+A local network to try the participation flow on: four Logos blockchain nodes, a LEZ sequencer on
+node-0, and the participation oracle, all in Docker. Each node's operator acts through
+`just devnet` recipes from the host.
 
 | Service | What it is | Host port |
 |---|---|---|
-| `node-0` … `node-3` | Logos blockchain nodes, at the revision LEZ v0.3.1 pins | 18080 … 18083 (HTTP API) |
-| `sequencer` | LEZ sequencer; creates the LEZ channel on node-0 | 3040 |
-| `indexer` | LEZ indexer, reading the channel from node-0 | 8779 |
-| `oracle` | `uplink oracle`, publishing node-0's blend membership each epoch | |
+| `node-0` … `node-3` | Logos blockchain nodes: the published node image (`ghcr.io/logos-blockchain/logos-blockchain-node:0.4.2`, logosctl running the catalog's `blockchain_module` 0.4.2) | 18080 … 18083 (HTTP API) |
+| `sequencer` | LEZ v0.4.1 sequencer, built from source; creates the LEZ channel on node-0 | 3040 |
+| `oracle` | `participation-oracle run`, publishing each period's vouchers once node-0 finalizes it | |
 
 ## Chain parameters
 
-- Security parameter `k = 2`, with a slot activation coefficient of 1/2 and 1 s slots, so an epoch
-  is 40 slots, 40 seconds, and a block is final two blocks deep.
-- **Node 0 holds 99% of the stake** (`devnet_config --node-0-stake-percent`), so it proposes almost
-  every block and the chain rarely forks. The other 1% is the other nodes' leader notes and every
-  service and wallet note.
-- Blend: one layer, and a release delay of one round. The delay cannot be zero: the deployment
-  requires a non-zero `maximum_release_delay_in_rounds`, so one round is the least there is.
-- Blend's minimum network size is 2, the least the deployment accepts. With fewer members, nodes
-  broadcast instead of blending.
-- **No blend nodes at genesis.** The stock genesis ceremony refuses an empty provider list, but the
-  protocol allows one, so `devnet/genesis/devnet_config.rs` builds the genesis with the node's own
-  config generator (the one its multi-node tests use) and no providers. Every node has a staked
-  service note to join with.
+- Security parameter `k = 2`, with a slot activation coefficient of 1/2 and 1 s slots, so a block
+  is final two blocks deep, a few seconds after it lands.
+- **The four nodes stake equally** (`devnet_config --leader-stake-percent`, default 90% of the
+  supply, split evenly), so each node leads about a quarter of the blocks and earns a voucher in
+  each. The rest is every node's wallet notes.
+- No blend nodes: `devnet/genesis/devnet_config.rs` builds the genesis with the node's own config
+  generator (the one its multi-node tests use) and no providers.
 - Every key is derived from the node's index, so the identities are the same on every run; only
   the genesis time changes.
 
 ## Running it
 
-You need Docker and `just`. The first build takes a while (each image compiles its project in
-Rust); later builds reuse the cargo caches.
+You need Docker and `just`. The nodes run the published node image; the genesis generator, the
+sequencer and the oracle are built from source, so the first build takes a while, and later builds
+reuse the cargo caches.
 
 ```sh
-just devnet build   # build the node, LEZ and oracle images
+just devnet build   # pull the node image; build the generator, sequencer and oracle images
 just devnet up      # write a genesis, start everything, deploy the program, start the oracle
-just devnet dashboard
+just devnet logs    # follow the oracle as it publishes each period
 ```
 
-`up` writes everything it generates under `devnet/state/`: the genesis and node configs, each
-node's key and blend service note, the chain data, and a LEZ wallet per actor (`deployer`, `oracle`,
-`node-0` … `node-3`). `just devnet down` stops the network and keeps it; `just devnet reset` deletes
-it, and the next `up` starts a new chain.
+`up` writes everything it generates under `devnet/state/`:
+
+- `config/`: the genesis and node configs, and each node's **voucher master key**,
+  `config/node-N/voucher_master_key`, the key its node derives its vouchers from.
+- `sequencer/`: the sequencer's home, with a genesis funding each actor's public account.
+- `wallets/`: a LEZ wallet per actor (`deployer`, `oracle`, `node-0` … `node-3`), each holding its
+  funded public account (`wallets/<actor>/account`).
+- `program`, `start_slot`: the deployed program, and the slot its first period starts at (the slot
+  `up` deployed it at).
+
+`just devnet down` stops the network and keeps it; `just devnet reset` deletes it, and the next `up`
+starts a new chain.
+
+Periods last 60 seconds. To change that, set `PERIOD_SECS` for `up` and for every recipe after it:
+the oracle and the claims must agree on it, or the roots they compute differ.
 
 ## The flow
 
-Node N's operator acts through its own wallet, `devnet/state/wallets/node-N`, and signs with its
-node's key, `devnet/state/config/node-N/node.key`, which is also its blend provider key: the oracle
-publishes nodes by that key, so it is the key a node registers under.
+Node N's operator acts through its own wallet, `devnet/state/wallets/node-N`, and finds its
+vouchers with its node's voucher master key, as the Basecamp app will from the key the operator
+pastes into it.
 
 ```sh
-# Blend: declare nodes as blend nodes. Each joins the membership two epochs after its
-# declaration lands, and the oracle publishes the membership of every finalized epoch.
-just devnet blend-join 0
-just devnet blend-join 1
-
-# Register: node 0 at the root, node 1 referred by node 0, node 2 referred by node 1.
-just devnet register 0
-just devnet register 1 0
-just devnet register 2 1
-
-# Claim: once epochs in which a node and its referrals were active are published.
-just devnet claimable 0
-just devnet claim 1
-just devnet claim 0
-just devnet show 0
-
-# Cash out ("capture") a node's points into a public receipt only its operator can link to it.
-just devnet cash-out 0
-just devnet receipts 0
-just devnet opening 0 0
+just devnet nodes        # heights and the last irreversible slot
+just devnet periods      # the periods the oracle has published
+just devnet vouchers 0   # each published period, and how many of its vouchers are node 0's
+just devnet claim 0      # claim them into node 0's private participant account
+just devnet points 0     # node 0's points, per period
 ```
 
-A node earns a point for each referral active in an epoch it was active in itself, so a node that
-has not joined blend earns nothing, and its referrals' points stop at it. Credits move up one level
-per claim: claim the children before their referrer.
+A period's vouchers can be claimed once the oracle publishes it, about a period plus finality after
+it ends, and until it closes two periods later: with 60-second periods that is about two minutes,
+so claim promptly (or raise `PERIOD_SECS`). The first `vouchers` or `claim` compiles the CLI, which
+can outlast that window. `claim` records what it claimed in the wallet's
+home, so running it again only claims what is new.
 
-Other recipes: `just devnet logs <service>`, `just devnet ps`, `just devnet blend-status [n]`, `just devnet blend-withdraw <n>`, and
+Other recipes: `just devnet logs <service>`, `just devnet ps`, `just devnet participant <n>`, and
 `just devnet wallet <actor> <command>` for any LEZ wallet command (for instance
 `just devnet wallet deployer account list`).
 
-## The dashboard
-
-`just devnet dashboard` reads the chains every two seconds:
-
-- **Blockchain nodes**: each node's state, height, tip and last irreversible slot, and peers.
-- **Blend declarations**: every SDP declaration, with the epochs it was created and became active
-  in, and whether it is in the current epoch's membership.
-- **Blend membership by epoch**: the live membership, and each epoch the oracle published on LEZ.
-- **Uplink registry**: the registry account: registered nodes, the last published epoch and its
-  active nodes, and the oracle's balance.
-- **Participants**: each operator's participant, read from its wallet as of that wallet's last sync.
-  Participant state is private, so this is the one panel the chains cannot show.
-- **Uplink activity**: publications, registrations, claims and cash-outs, from LEZ blocks.
-
-It assumes nothing about the devnet beyond its flags: node URLs, the indexer, the program, a
-directory naming the nodes, and the wallets to show (see `uplink-dashboard --help`).
-`--print 180x45` reads once and prints the dashboard as text instead.
-
 ## Known quirks
+
+- **Restarting the nodes can fork one off for good.** With k = 2 a block is final a few seconds
+  after it lands, so a node that leads blocks before it reconnects after a restart finalizes its own
+  fork and never syncs back ("Start block not found" in its log), and its vouchers stop counting.
+  `just devnet nodes` shows it behind the others; `just devnet reset` and `up` start over.
+- **The genesis generator is built from source.** It is the devnet's own code, compiled in the
+  node's workspace (`docker/genesis.Dockerfile`), so the catalog has no build of it. `init` runs it
+  once; `docker/node-entrypoint.sh` then starts each node's `blockchain_module` on its output.
+
+- **The sequencer is built from source.** LEZ publishes a logosctl image
+  (`lez/sequencer/service/logosctl/Dockerfile`, `sequencer_service-logosctl`), but it installs
+  `lez_core` from the module catalog, whose newest release, 0.7.1, is LEZ v0.4.0-rc6. Once a
+  `lez_core` pinning v0.4.1 (0.8.x) is published, `compose.yml` notes the switch.
+- **Services reach node-0 by address.** A node's API refuses host names missing from its
+  `api.backend.allowed_hosts`, so the sequencer and the oracle use `172.28.0.10`, not `node-0`.
+- **The oracle executes guests in-process** (`participation_oracle`'s `prove` feature), so its
+  image needs no `r0vm`. The host CLI uses the `r0vm` on your `PATH`.
 
 - **The sequencer's fee reserve is 300%.** The blockchain re-prices storage gas at every epoch
   boundary, and at the genesis price of 1 a rise rounds up to a doubling. With LEZ's default 12%
   reserve, the inscription in flight at the first boundary could no longer pay its fee, the
-  sequencer did not re-fund it, and every LEZ block after it stalled. `lez/sequencer_config.json`
-  sets `priority_fee_percent: 300` to ride that out.
+  sequencer did not re-fund it, and every LEZ block after it stalled.
 - `Failed to reconstruct block from proposal` in a node's log is a sibling block: when two leaders
   win the same slot, the later proposal's transactions may already be out of the mempool, and the
-  node falls back to chain sync. With node 0 holding nearly all the stake this is rare; with
-  equal stake it was about half of all proposals.
+  node falls back to chain sync. With equal stake this happens often, and is harmless: only the
+  canonical chain's vouchers count.
 - The gossip mesh is sized for four nodes (`mesh_n: 3`); the node's default of six assumes a
   larger network.
 - `SEQUENCER_LOG=info,logos_blockchain::zone_sdk=debug just devnet up` turns up the sequencer's

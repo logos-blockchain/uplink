@@ -1,495 +1,243 @@
 #![expect(
     clippy::print_stdout,
-    reason = "This is a CLI application, printing to stdout is expected and convenient"
+    clippy::print_stderr,
+    reason = "This is a CLI application, printing to stdout and stderr is expected and convenient"
 )]
 
-//! `uplink`: the referral program's command line, over the user's LEZ wallet.
+//! `participation`: a node operator's side of the participation program, over a LEZ wallet.
 //!
-//! The wallet is loaded the way the LEZ `wallet` binary loads it, and must already be set up. The
-//! referral store is kept next to the wallet's storage.
+//! The wallet is loaded the way the LEZ `wallet` binary loads it (`LEE_WALLET_HOME_DIR`). The
+//! operator's vouchers are found from their node's voucher master key: each published period's
+//! vouchers are read from a Bedrock node's finalized blocks, checked against the root the oracle
+//! published, and matched against the vouchers the key derives.
 
 use core::time::Duration;
-use std::{
-    collections::BTreeSet,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::PathBuf;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, ensure};
 use clap::{Parser, Subcommand};
 use lee::AccountId;
-use rand::RngCore as _;
-use referral_core::{Epoch, Invitation, NodeId, State};
-use referral_methods::referral;
-use uplink_wallet::{BlendNode, Referral, store::OperationKind};
+use participation_core::{FIRST_PERIOD, Opening, Period, PeriodState, merkle::MerkleTree};
+use participation_oracle::{
+    bedrock::{BedrockNode, PeriodVouchers, Schedule},
+    period_state,
+};
+use participation_wallet::{
+    ClaimedRecord, PeriodClosed, claim,
+    lez::{FeePayer, LezBackend, points},
+    vouchers::MasterKey,
+};
 use url::Url;
-use wallet::WalletCore;
-
-mod oracle;
+use wallet::{FeeParams, WalletCore, WalletSequencerClient};
 
 #[derive(Parser)]
-#[command(about = "Node referral program on the Logos Execution Zone")]
+#[command(about = "Claims a node's participation points")]
 struct Args {
-    /// Account the referral program is deployed at. Needed by every command but
-    /// `derive-receipt-secret`.
-    #[arg(long, env = "UPLINK_PROGRAM")]
-    program: Option<AccountId>,
-    /// Indexer endpoint, needed to claim any epoch but the current one.
-    #[arg(long, env = "UPLINK_INDEXER")]
-    indexer: Option<Url>,
+    /// Account the participation program is deployed at.
+    #[arg(long, env = "PARTICIPATION_PROGRAM")]
+    program: AccountId,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Derive a node's receipt secret from its Ed25519 secret key, for its participant's wallet.
-    /// Run by the node's operator; needs neither a wallet nor a deployment.
-    DeriveReceiptSecret {
-        /// File holding the node's 32-byte Ed25519 secret key, as hex.
-        #[arg(long)]
-        node_key_file: PathBuf,
-        /// File to write the receipt secret to, readable by its owner only.
-        #[arg(long)]
-        out: PathBuf,
-    },
-    /// Create a private participant account.
+    /// Create a private participant account in the wallet, and print its id.
     NewParticipant,
-    /// Show a participant's referral state.
-    Show {
-        #[arg(long)]
-        participant: AccountId,
-    },
-    /// Write an invitation for a node joining under this participant's node.
-    Invite {
-        #[arg(long)]
-        participant: AccountId,
-        /// This participant's node, as hex.
-        #[arg(long, value_parser = parse_node)]
-        node: NodeId,
-        /// File to write the invitation to; printed if omitted.
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
-    /// Import the invitation of the node this participant will register under.
-    AcceptInvite {
-        #[arg(long)]
-        participant: AccountId,
-        invitation: PathBuf,
-    },
-    /// Start a registration, and print the message the node key must sign.
-    PrepareRegistration {
-        #[arg(long)]
-        participant: AccountId,
-        /// The node being registered, as hex.
-        #[arg(long, value_parser = parse_node)]
-        node: NodeId,
-        /// The referrer's node, as hex. Its invitation must be imported first.
-        #[arg(long, value_parser = parse_node)]
-        referrer: Option<NodeId>,
-    },
-    /// Attach the node key's signature over the prepared registration.
-    AttachSignature {
-        #[arg(long)]
-        participant: AccountId,
-        /// Ed25519 signature, as hex.
-        #[arg(long, value_parser = parse_signature)]
-        signature: [u8; 64],
-    },
-    /// Submit a signed registration.
-    Register {
-        #[arg(long)]
-        participant: AccountId,
-        /// Resume an earlier attempt under its reference.
-        #[arg(long, value_parser = parse_reference)]
-        reference: Option<[u8; 32]>,
-    },
-    /// Print what claiming now would pay, without claiming.
-    Claimable {
-        #[arg(long)]
-        participant: AccountId,
-    },
-    /// Claim every epoch not yet settled, oldest first, in as many claims as the batch caps need.
+    /// Each published period: whether it is open, and how many of its vouchers are the node's.
+    Vouchers(Source),
+    /// Claim every voucher of the node's in the periods still open.
     Claim {
-        #[arg(long)]
-        participant: AccountId,
-    },
-    /// Cash the whole reward balance out into a new receipt.
-    CashOut {
-        #[arg(long)]
-        participant: AccountId,
         #[command(flatten)]
-        receipt_secret: ReceiptSecretFile,
-        /// Resume an earlier attempt under its reference.
-        #[arg(long, value_parser = parse_reference)]
-        reference: Option<[u8; 32]>,
-    },
-    /// List the participant's cash-out receipts.
-    Receipts {
+        source: Source,
+        /// The private account the points go to.
         #[arg(long)]
         participant: AccountId,
-        #[command(flatten)]
-        receipt_secret: ReceiptSecretFile,
+        /// A public account in the wallet paying the fees. Without it, the wallet pays from the
+        /// claim's private accounts.
+        #[arg(long)]
+        payer: Option<AccountId>,
+        /// The record of claimed vouchers. Defaults to `participation-claimed` in the wallet's
+        /// home.
+        #[arg(long)]
+        record: Option<PathBuf>,
     },
-    /// Print the opening that links a receipt to the participant's node.
-    Opening {
+    /// The participant's points, per period.
+    Points {
         #[arg(long)]
         participant: AccountId,
-        #[arg(long)]
-        index: u64,
-        #[command(flatten)]
-        receipt_secret: ReceiptSecretFile,
-    },
-    /// Reconcile and print the status of a submitted operation.
-    Status {
-        #[arg(value_parser = parse_reference)]
-        reference: [u8; 32],
-    },
-    /// Publish an epoch's active nodes. Signed by the oracle account, which this wallet must hold.
-    Publish {
-        #[arg(long)]
-        epoch: Epoch,
-        /// Active nodes, as hex.
-        #[arg(long = "active", value_parser = parse_node)]
-        active: Vec<NodeId>,
-    },
-    /// Run the oracle: publish the blend network's members in each chain epoch as that epoch's
-    /// active nodes, once the node finalizes the epoch. Signed by the oracle account, which this
-    /// wallet must hold.
-    Oracle {
-        /// HTTP endpoint of a Logos blockchain node.
-        #[arg(long, env = "UPLINK_BLEND_NODE")]
-        node: Url,
-        /// Seconds between checks of the node.
-        #[arg(long, default_value_t = 5)]
-        interval: u64,
-        /// Check once, publish if there is anything to publish, and exit.
-        #[arg(long)]
-        once: bool,
     },
 }
 
-/// The node's receipt secret, written by `derive-receipt-secret`.
+/// Where the node's vouchers come from.
 #[derive(clap::Args)]
-struct ReceiptSecretFile {
-    /// File holding the node's receipt secret, as hex.
-    #[arg(long = "receipt-secret-file", env = "UPLINK_RECEIPT_SECRET_FILE")]
-    path: PathBuf,
+struct Source {
+    /// File holding the node's voucher master key, as its keystore holds it (`!Zk <hex>` or hex).
+    #[arg(long)]
+    voucher_key_file: PathBuf,
+    /// Bedrock node whose finalized blocks hold the periods' vouchers.
+    #[arg(long, env = "BEDROCK_NODE")]
+    node: Url,
+    /// The slot the first period starts at: the program's launch.
+    #[arg(long, env = "PARTICIPATION_START_SLOT")]
+    start_slot: u64,
+    /// How long a period lasts, in seconds.
+    #[arg(long, env = "PARTICIPATION_PERIOD_SECS", default_value_t = participation_oracle::bedrock::DEFAULT_PERIOD_LENGTH.as_secs())]
+    period_secs: u64,
 }
 
-impl ReceiptSecretFile {
-    fn read(&self) -> Result<[u8; 32]> {
-        read_hex_file(&self.path)
-    }
+/// A published period, its vouchers from the node, and those of them that are the node's.
+struct Found {
+    state: PeriodState,
+    tree: MerkleTree,
+    leaves: usize,
+    openings: Vec<Opening>,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let Args {
-        program,
-        indexer,
-        command,
-    } = Args::parse();
-
-    if let Command::DeriveReceiptSecret { node_key_file, out } = &command {
-        let secret = uplink_wallet::receipt_secret(&read_hex_file(node_key_file)?);
-        return write_secret_file(out, &hex::encode(secret));
-    }
-    let program = program.context("--program or UPLINK_PROGRAM is required")?;
-
-    let mut wallet =
-        WalletCore::from_env().context("Failed to load the LEZ wallet; set it up with `wallet`")?;
-    wallet
-        .sync_to_latest_block()
-        .await
-        .context("Failed to sync the wallet")?;
-    let mut facade = Referral::new(&mut wallet, referral(), program)?;
-    if let Some(indexer) = indexer {
-        facade = facade.with_indexer(indexer);
-    }
-
-    run(&mut facade, command).await
-}
-
-async fn run(facade: &mut Referral<'_>, command: Command) -> Result<()> {
-    match command {
-        Command::DeriveReceiptSecret { .. } => unreachable!("handled before the wallet is loaded"),
-        Command::NewParticipant => println!("{}", facade.create_participant()?),
-        Command::Show { participant } => show(facade, participant)?,
-        Command::Invite {
-            participant,
-            node,
-            out,
-        } => {
-            let invitation = serde_json::to_string_pretty(&facade.invitation(participant, node)?)?;
-            match out {
-                Some(path) => fs::write(&path, invitation)
-                    .with_context(|| format!("Failed to write {}", path.display()))?,
-                None => println!("{invitation}"),
-            }
+    let args = Args::parse();
+    let mut wallet = WalletCore::from_env().context("failed to load the wallet")?;
+    match args.command {
+        Command::NewParticipant => {
+            let (account, _) = wallet.create_new_account_private(None);
+            wallet.store_persistent_data()?;
+            println!("{account}");
         }
-        Command::AcceptInvite {
-            participant,
-            invitation,
-        } => {
-            let invitation: Invitation = serde_json::from_slice(
-                &fs::read(&invitation)
-                    .with_context(|| format!("Failed to read {}", invitation.display()))?,
-            )
-            .context("Not an invitation")?;
-            facade.import_invitation(participant, invitation)?;
-        }
-        Command::PrepareRegistration {
-            participant,
-            node,
-            referrer,
-        } => {
-            let authorization = facade.prepare_registration(participant, node, referrer)?;
-            println!("{}", hex::encode(authorization.message()));
-        }
-        Command::AttachSignature {
-            participant,
-            signature,
-        } => facade.attach_node_signature(participant, signature)?,
-        Command::Register {
-            participant,
-            reference,
-        } => submit(facade, reference, OperationKind::Register { participant }).await?,
-        Command::Claimable { participant } => {
-            println!("{}", facade.claimable(participant).await?);
-        }
-        Command::Claim { participant } => {
-            let operations = facade.claim_operations(participant).await?;
-            if operations.is_empty() {
-                println!("Nothing to claim");
-            }
-            for operation in operations {
-                submit(facade, None, operation).await?;
-            }
-        }
-        Command::CashOut {
-            participant,
-            receipt_secret,
-            reference,
-        } => {
-            let reference = reference.unwrap_or_else(new_reference);
-            let (hash, status) = facade
-                .cash_out(reference, participant, &receipt_secret.read()?)
-                .await?;
-            print_submission(reference, &hash.to_string(), status);
-        }
-        Command::Receipts {
-            participant,
-            receipt_secret,
-        } => {
-            for receipt in facade
-                .receipts(participant, &receipt_secret.read()?)
-                .await?
-            {
+        Command::Vouchers(source) => {
+            for found in find(&wallet, args.program, &source).await? {
                 println!(
-                    "{}\t{}\t{} points",
-                    receipt.index, receipt.account_id, receipt.points
+                    "period {}: {}, {} of {} vouchers are this node's",
+                    found.state.period,
+                    if found.state.closed { "closed" } else { "open" },
+                    found.openings.len(),
+                    found.leaves
                 );
             }
         }
-        Command::Opening {
+        Command::Claim {
+            source,
             participant,
-            index,
-            receipt_secret,
+            payer,
+            record,
         } => {
-            let opening = facade.opening(participant, index, &receipt_secret.read()?)?;
-            println!("program\t{}", opening.uplink_account);
-            println!("node\t{}", hex::encode(opening.node.to_bytes()));
-            println!("blinding_factor\t{}", hex::encode(opening.blinding_factor));
-            println!("receipt\t{}", opening.account_id);
-        }
-        Command::Status { reference } => {
-            println!("{:?}", facade.reconcile(reference).await?);
-        }
-        Command::Publish { epoch, active } => {
-            let hash = facade
-                .publish(epoch, active.into_iter().collect::<BTreeSet<_>>())
-                .await?;
-            println!("{hash}");
-        }
-        Command::Oracle {
-            node,
-            interval,
-            once,
-        } => {
-            oracle::run(
-                facade,
-                &BlendNode::new(node),
-                Duration::from_secs(interval),
-                once,
-            )
-            .await?;
-        }
-    }
-    Ok(())
-}
-
-fn show(facade: &Referral<'_>, participant: AccountId) -> Result<()> {
-    match facade.state(participant)? {
-        State::Participant(state) => {
-            println!("node\t{}", hex::encode(state.node.to_bytes()));
-            println!(
-                "referrer\t{}",
-                state
-                    .referrer_node()
-                    .map_or_else(|| "none".to_owned(), |node| hex::encode(node.to_bytes()))
-            );
-            println!("children\t{}", state.children.len());
-            for (child, settled) in &state.children {
-                println!(
-                    "child\t{}\tsettled {}",
-                    hex::encode(child.to_bytes()),
-                    settled_epochs(settled)
-                );
-            }
-            println!("reward_balance\t{}", state.reward_balance);
-
-            let mut announced = 0_usize;
-            let mut credit_epochs = BTreeSet::new();
-            let mut credits = 0_usize;
-            for (_id, note) in facade.notes(participant)? {
-                match note {
-                    State::Child { .. } => announced = announced.saturating_add(1),
-                    State::Credit { epoch, .. } => {
-                        credits = credits.saturating_add(1);
-                        credit_epochs.insert(epoch);
+            let record = match record {
+                Some(path) => path,
+                None => wallet_home()?.join("participation-claimed"),
+            };
+            let mut record = ClaimedRecord::open(&record)?;
+            let periods = find(&wallet, args.program, &source).await?;
+            let mut backend = LezBackend {
+                wallet: &mut wallet,
+                program: args.program,
+                participant,
+                fee_payer: payer.map(FeePayer::Public),
+                fee_params: FeeParams::default(),
+            };
+            // Oldest first, as the oldest closes first. A period that fails doesn't stop the
+            // later ones: claims close two periods on, so a period can close between reading its
+            // state and claiming it, and the next period is still worth claiming.
+            let mut failed = Vec::new();
+            for found in periods {
+                let period = found.state.period;
+                if found.state.closed || found.openings.is_empty() {
+                    continue;
+                }
+                let claimed = claim(
+                    &mut backend,
+                    &mut record,
+                    period,
+                    found.tree.root(),
+                    found.tree.leaf_count(),
+                    found.openings,
+                )
+                .await;
+                match claimed {
+                    Ok(report) => println!(
+                        "period {period}: claimed {}, already claimed by this wallet {}, claimed \
+                         elsewhere {}",
+                        report.claimed, report.already_recorded, report.claimed_elsewhere
+                    ),
+                    Err(error) if error.downcast_ref::<PeriodClosed>().is_some() => println!(
+                        "period {period}: closed before its claim landed; what it had not claimed \
+                         is lost"
+                    ),
+                    Err(error) => {
+                        eprintln!("period {period}: the claim failed: {error:#}");
+                        failed.push(period);
                     }
-                    State::Registry(_)
-                    | State::Participant(_)
-                    | State::CashOut { .. }
-                    | State::Publication { .. } => {}
                 }
             }
-            let epochs: Vec<String> = credit_epochs.iter().map(ToString::to_string).collect();
-            println!(
-                "pending_notes\t{announced} child announced, {credits} credits{}",
-                if epochs.is_empty() {
-                    String::new()
-                } else {
-                    format!(" (epochs {})", epochs.join(", "))
-                }
+            backend.wallet.store_persistent_data()?;
+            ensure!(
+                failed.is_empty(),
+                "the claims of periods {failed:?} failed; run `claim` again to retry them"
             );
         }
-        State::Registry(_)
-        | State::Child { .. }
-        | State::Credit { .. }
-        | State::CashOut { .. }
-        | State::Publication { .. } => {
-            bail!("{participant} does not hold a participant")
+        Command::Points { participant } => {
+            let per_period = points(&wallet, args.program, participant).await?;
+            let total: u64 = per_period.values().map(|&p| u64::from(p)).sum();
+            for (period, earned) in &per_period {
+                println!("period {period}: {earned}");
+            }
+            println!("total: {total}");
         }
     }
-    if let Some(pending) = facade.pending_registration(participant) {
-        println!(
-            "pending_registration\t{}{}",
-            hex::encode(pending.node.to_bytes()),
-            if pending.signature.is_some() {
-                ""
-            } else {
-                " (unsigned)"
-            }
+    Ok(())
+}
+
+/// Every published period, with the node's vouchers in it.
+async fn find(
+    wallet: &WalletCore<impl WalletSequencerClient>,
+    program: AccountId,
+    source: &Source,
+) -> Result<Vec<Found>> {
+    let text = std::fs::read_to_string(&source.voucher_key_file)
+        .with_context(|| format!("failed to read {}", source.voucher_key_file.display()))?;
+    let key: MasterKey = text.parse()?;
+    let node = BedrockNode::new(source.node.clone());
+    let schedule = Schedule {
+        start_slot: source.start_slot,
+        length: Duration::from_secs(source.period_secs),
+    };
+    let mine = key.derive_for_height(node.height().await?);
+
+    let mut found = Vec::new();
+    let mut period: Period = FIRST_PERIOD;
+    while let Some(state) = period_state(wallet, program, period).await? {
+        let PeriodVouchers::Final { vouchers, .. } =
+            node.period_vouchers(&schedule, period).await?
+        else {
+            anyhow::bail!("period {period} is published but the node has not finalized it yet");
+        };
+        let tree = MerkleTree::build(&vouchers);
+        // The node's blocks must give the root the oracle published, or the paths won't verify.
+        ensure!(
+            (tree.root(), tree.leaf_count()) == (state.root, state.leaf_count),
+            "period {period}'s published root is not the one the node's blocks give: check \
+             --start-slot and --period-secs"
         );
+        let openings = mine
+            .find_in(&vouchers)
+            .into_iter()
+            .map(|(index, secret)| Opening {
+                secret,
+                path: tree.path(index),
+            })
+            .collect();
+        found.push(Found {
+            state,
+            tree,
+            leaves: vouchers.len(),
+            openings,
+        });
+        period = period.checked_add(1).context("period overflow")?;
     }
-    Ok(())
+    Ok(found)
 }
 
-async fn submit(
-    facade: &mut Referral<'_>,
-    reference: Option<[u8; 32]>,
-    operation: OperationKind,
-) -> Result<()> {
-    let reference = reference.unwrap_or_else(new_reference);
-    let (hash, status) = facade.submit(reference, operation).await?;
-    print_submission(reference, &hash.to_string(), status);
-    Ok(())
-}
-
-fn print_submission(
-    reference: [u8; 32],
-    hash: &str,
-    status: uplink_wallet::store::SubmissionStatus,
-) {
-    println!(
-        "reference {}\ttransaction {hash}\t{status:?}",
-        hex::encode(reference)
-    );
-}
-
-/// Settled epoch ranges as `1-3,5`, or `none`.
-fn settled_epochs(settled: &[(Epoch, Epoch)]) -> String {
-    if settled.is_empty() {
-        return "none".to_owned();
-    }
-    settled
-        .iter()
-        .map(|&(first, last)| {
-            if first == last {
-                first.to_string()
-            } else {
-                format!("{first}-{last}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-fn read_hex_file(path: &Path) -> Result<[u8; 32]> {
-    let text =
-        fs::read_to_string(path).with_context(|| format!("Failed to read {}", path.display()))?;
-    parse_array(text.trim())
-        .with_context(|| format!("{} does not hold 32 hex bytes", path.display()))
-}
-
-/// Writes `contents` to `path`, readable and writable by its owner only.
-fn write_secret_file(path: &Path, contents: &str) -> Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options
-        .open(path)
-        .with_context(|| format!("Failed to create {}", path.display()))?;
-    std::io::Write::write_all(&mut file, contents.as_bytes())
-        .with_context(|| format!("Failed to write {}", path.display()))
-}
-
-fn new_reference() -> [u8; 32] {
-    let mut reference = [0; 32];
-    rand::rngs::OsRng.fill_bytes(&mut reference);
-    reference
-}
-
-fn parse_node(text: &str) -> Result<NodeId> {
-    Ok(NodeId::new(parse_array(text)?))
-}
-
-fn parse_signature(text: &str) -> Result<[u8; 64]> {
-    parse_array(text)
-}
-
-fn parse_reference(text: &str) -> Result<[u8; 32]> {
-    parse_array(text)
-}
-
-fn parse_array<const N: usize>(text: &str) -> Result<[u8; N]> {
-    let bytes = hex::decode(text).context("Not hex")?;
-    bytes
-        .try_into()
-        .map_err(|bytes: Vec<u8>| anyhow::anyhow!("Expected {N} bytes, got {}", bytes.len()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn settled_epochs_print_as_ranges() {
-        assert_eq!(settled_epochs(&[]), "none");
-        assert_eq!(settled_epochs(&[(0, 2)]), "0-2");
-        assert_eq!(settled_epochs(&[(1, 3), (5, 5), (7, 9)]), "1-3,5,7-9");
-    }
+fn wallet_home() -> Result<PathBuf> {
+    std::env::var_os("LEE_WALLET_HOME_DIR")
+        .map(PathBuf::from)
+        .context("set LEE_WALLET_HOME_DIR, or pass --record")
 }

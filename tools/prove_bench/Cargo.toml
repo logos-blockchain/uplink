@@ -1,0 +1,18 @@
+[package]
+name = "prove_bench"
+version = "0.1.0"
+edition = "2024"
+license = { workspace = true }
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+borsh.workspace = true
+ed25519-dalek.workspace = true
+lee = { workspace = true, features = ["prove", "test-signer"] }
+lee_core.workspace = true
+participation_core.workspace = true
+participation_methods.workspace = true
+risc0-zkvm.workspace = true
