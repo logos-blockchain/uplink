@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use borsh::{BorshDeserialize, BorshSerialize};
+use lee_core::{account::AccountId, signing_key::SigningKeyState};
 
 pub mod actors;
 pub mod merkle;
@@ -12,11 +13,7 @@ pub mod poseidon2;
 pub mod voucher;
 
 pub const MAX_CLAIM_VOUCHERS: usize = 16;
-/// The periods a period's vouchers can be claimed in: period k's during k + 1 and k + 2.
-///
-/// Periods are published after they end, so k's claims open when k is published and close when
-/// k + `CLAIM_PERIODS` - 1 is.
-pub const CLAIM_PERIODS: Period = 3;
+pub const MAX_PEER_ID_LEN: usize = 64;
 /// The first period: the only one published without its predecessor.
 pub const FIRST_PERIOD: Period = 0;
 
@@ -27,6 +24,8 @@ pub type MerkleIndex = u32;
 pub type MerkleNode = [u8; 32];
 /// 0 for a period's first publication; each fix adds one.
 pub type Revision = u8;
+/// Milliseconds since the Unix epoch, as block timestamps are.
+pub type Timestamp = lee_core::Timestamp;
 
 #[derive(Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct VoucherSecret(pub [u8; 32]);
@@ -55,6 +54,10 @@ pub struct Opening {
     pub path: MerklePath,
 }
 
+/// A Bedrock node's libp2p peer id, as its operator declares it: never checked.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
+pub struct PeerId(pub Vec<u8>);
+
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum Message {
     /// Anyone → period, signed by the oracle key.
@@ -62,14 +65,19 @@ pub enum Message {
         period: Period,
         root: MerkleNode,
         leaf_count: MerkleIndex,
+        claims_close_at: Timestamp,
         signature: Signature,
     },
-    /// Wallet → participant, as a private root call.
+    /// Wallet → participant, as a private root call. `recipient` must be the public account whose
+    /// initial key is `recipient_key`, and must sign.
     ProveClaim {
         period: Period,
         root: MerkleNode,
         leaf_count: MerkleIndex,
         openings: Vec<Opening>,
+        recipient: AccountId,
+        recipient_key: SigningKeyState,
+        peer_id: PeerId,
     },
     /// Participant → period, crossing to public.
     Claim {
@@ -83,8 +91,8 @@ pub enum Message {
     /// Period → its predecessor, on its first publication: refused unless the predecessor is
     /// published, so periods are published in order.
     ConfirmPublished { period: Period },
-    /// Period → the period whose claims its first publication closes.
-    Close { period: Period },
+    /// Participant → the recipient's actor, crossing to public, carrying the recipient's grant.
+    Credit { period: Period, points: Points },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -93,8 +101,8 @@ pub struct PeriodState {
     pub revision: Revision,
     pub root: MerkleNode,
     pub leaf_count: MerkleIndex,
-    /// Set when the period `CLAIM_PERIODS` - 1 later is first published: no more claims or fixes.
-    pub closed: bool,
+    /// Claims and fixes are refused from this block timestamp on.
+    pub claims_close_at: Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -102,8 +110,16 @@ pub struct Spent {
     pub period: Period,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+/// The participant's private record: the node it claims for, and its points per period.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct ParticipationState {
+    pub peer_id: PeerId,
+    pub points: BTreeMap<Period, Points>,
+}
+
+/// The points credited to a public account per period, as its actor's state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct PublicPoints {
     pub points: BTreeMap<Period, Points>,
 }
 
@@ -124,15 +140,6 @@ pub fn predecessor(period: Period) -> Option<Period> {
     (period > FIRST_PERIOD).then(|| period.saturating_sub(1))
 }
 
-/// The period whose claims `period`'s first publication closes, if any.
-#[must_use]
-pub fn closed_by(period: Period) -> Option<Period> {
-    let back = CLAIM_PERIODS.saturating_sub(1);
-    period
-        .checked_sub(FIRST_PERIOD.saturating_add(back))
-        .map(|offset| offset.saturating_add(FIRST_PERIOD))
-}
-
 #[must_use]
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     use risc0_zkvm::sha::{Impl, Sha256 as _};
@@ -145,6 +152,8 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
+    use lee_core::signing_key::KeyType;
+
     use super::*;
 
     fn layout(variant: u8, parts: &[&[u8]]) -> Vec<u8> {
@@ -161,12 +170,17 @@ mod tests {
             index: 2,
             siblings: vec![[8; 32]],
         };
+        let key = SigningKeyState {
+            key_type: KeyType::Schnorr,
+            key_commitment: [3; 32],
+        };
         let cases = [
             (
                 Message::Publish {
                     period: 3,
                     root: [7; 32],
                     leaf_count: 10,
+                    claims_close_at: 11,
                     signature: [4; 64],
                 },
                 layout(
@@ -175,6 +189,7 @@ mod tests {
                         &3_u32.to_le_bytes(),
                         &[7; 32],
                         &10_u32.to_le_bytes(),
+                        &11_u64.to_le_bytes(),
                         &[4; 64],
                     ],
                 ),
@@ -188,6 +203,9 @@ mod tests {
                         secret: VoucherSecret([5; 32]),
                         path,
                     }],
+                    recipient: AccountId::new([2; 32]),
+                    recipient_key: key,
+                    peer_id: PeerId(vec![1, 2]),
                 },
                 layout(
                     1,
@@ -200,6 +218,11 @@ mod tests {
                         &2_u32.to_le_bytes(),
                         &1_u32.to_le_bytes(),
                         &[8; 32],
+                        &[2; 32],
+                        &[0],
+                        &[3; 32],
+                        &2_u32.to_le_bytes(),
+                        &[1, 2],
                     ],
                 ),
             ),
@@ -230,8 +253,11 @@ mod tests {
                 layout(4, &[&3_u32.to_le_bytes()]),
             ),
             (
-                Message::Close { period: 3 },
-                layout(5, &[&3_u32.to_le_bytes()]),
+                Message::Credit {
+                    period: 3,
+                    points: 9,
+                },
+                layout(5, &[&3_u32.to_le_bytes(), &9_u32.to_le_bytes()]),
             ),
         ];
         for (message, expected) in cases {
@@ -258,6 +284,7 @@ mod tests {
     #[test]
     fn state_round_trips_and_empty_state_is_absent() {
         let state = ParticipationState {
+            peer_id: PeerId(vec![1, 2, 3]),
             points: BTreeMap::from([(1, 4), (3, 2)]),
         };
         assert_eq!(decode::<ParticipationState>(&encode(&state)), Some(state));
@@ -279,13 +306,9 @@ mod tests {
     }
 
     #[test]
-    fn periods_follow_their_predecessor_and_close_the_one_two_back() {
+    fn periods_follow_their_predecessor() {
         assert_eq!(predecessor(FIRST_PERIOD), None);
         assert_eq!(predecessor(1), Some(0));
         assert_eq!(predecessor(7), Some(6));
-        assert_eq!(closed_by(0), None);
-        assert_eq!(closed_by(1), None);
-        assert_eq!(closed_by(2), Some(0));
-        assert_eq!(closed_by(7), Some(5));
     }
 }

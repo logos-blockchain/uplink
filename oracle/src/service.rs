@@ -13,13 +13,13 @@ use anyhow::{Context as _, Result};
 use common::HashType;
 use ed25519_dalek::SigningKey;
 use lee::AccountId;
-use participation_core::{FIRST_PERIOD, Period, merkle::MerkleTree};
+use participation_core::{FIRST_PERIOD, Period, Timestamp, merkle::MerkleTree};
 use wallet::{WalletCore, WalletSequencerClient};
 
 use crate::{
-    Publishing,
+    ClaimWindow, Publishing,
     bedrock::{BedrockNode, PeriodVouchers, Schedule},
-    period_state, publish,
+    now, period_state, publish,
 };
 
 /// How long a sent publication may stay off chain before the service sends it again.
@@ -33,6 +33,7 @@ pub enum Step {
         period: Period,
         slots: Range<u64>,
         vouchers: u32,
+        claims_close_at: Timestamp,
         hash: HashType,
     },
     /// `period`'s publication was sent and is not on chain yet.
@@ -54,10 +55,12 @@ impl core::fmt::Display for Step {
                 period,
                 slots,
                 vouchers,
+                claims_close_at,
                 hash,
             } => write!(
                 f,
-                "period {period}: sent {vouchers} vouchers from slots {slots:?} in {hash}"
+                "period {period}: sent {vouchers} vouchers from slots {slots:?}, claims closing at \
+                 {claims_close_at}, in {hash}"
             ),
             Self::Unconfirmed { period } => {
                 write!(f, "period {period}: waiting for the publication to land")
@@ -88,6 +91,7 @@ pub struct Service<'wallet, C: WalletSequencerClient> {
     pub payer: AccountId,
     pub node: BedrockNode,
     pub schedule: Schedule,
+    pub window: ClaimWindow,
 }
 
 /// Where the service is: the first period it has not seen published, and its last send.
@@ -116,27 +120,35 @@ impl<C: WalletSequencerClient> Service<'_, C> {
         {
             return Ok(Step::Unconfirmed { period });
         }
-        let (slots, vouchers) = match self.node.period_vouchers(&self.schedule, period).await? {
-            PeriodVouchers::Pending { slots, lib_slot } => {
-                return Ok(Step::Pending {
-                    period,
-                    last_slot: slots.end.saturating_sub(1),
-                    lib_slot,
-                });
-            }
-            PeriodVouchers::Final { slots, vouchers } if vouchers.is_empty() => {
-                return Ok(Step::Empty { period, slots });
-            }
-            PeriodVouchers::Final { slots, vouchers } => (slots, vouchers),
-        };
+        let (slots, vouchers, ends_at) =
+            match self.node.period_vouchers(&self.schedule, period).await? {
+                PeriodVouchers::Pending { slots, lib_slot } => {
+                    return Ok(Step::Pending {
+                        period,
+                        last_slot: slots.end.saturating_sub(1),
+                        lib_slot,
+                    });
+                }
+                PeriodVouchers::Final {
+                    slots, vouchers, ..
+                } if vouchers.is_empty() => {
+                    return Ok(Step::Empty { period, slots });
+                }
+                PeriodVouchers::Final {
+                    slots,
+                    vouchers,
+                    ends_at,
+                } => (slots, vouchers, ends_at),
+            };
         let tree = MerkleTree::build(&vouchers);
-        let (hash, _revision) = publish(
+        let published = publish(
             self.wallet,
             self.program,
             &self.key,
             period,
             &tree,
             Publishing::First,
+            self.window.closes_at(ends_at, now()?)?,
             self.payer,
         )
         .await?;
@@ -145,7 +157,8 @@ impl<C: WalletSequencerClient> Service<'_, C> {
             period,
             slots,
             vouchers: tree.leaf_count(),
-            hash,
+            claims_close_at: published.claims_close_at,
+            hash: published.hash,
         })
     }
 

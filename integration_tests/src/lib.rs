@@ -6,10 +6,10 @@ use ed25519_dalek::SigningKey;
 use lee::AccountId;
 pub use lez_integration_tests::{TestContext, new_account, wait_for_inclusion};
 use participation_core::{
-    MerkleIndex, Opening, Period, VoucherCm, VoucherSecret, merkle::MerkleTree,
+    MerkleIndex, Opening, PeerId, Period, Timestamp, VoucherCm, VoucherSecret, merkle::MerkleTree,
     voucher::voucher_commitment,
 };
-use participation_oracle::{Publishing, publish};
+use participation_oracle::{Publishing, now, publish};
 use participation_wallet::{
     ClaimReport, ClaimedRecord, claim,
     lez::{FeePayer, LezBackend},
@@ -19,18 +19,34 @@ use wallet::{FeeParams, program_facades::program_loader::ProgramLoader};
 /// The development oracle key's seed, matching `ORACLE_PUBLIC_KEY`.
 pub const ORACLE_SEED: [u8; 32] = [1; 32];
 
-/// A private participant account and who pays its claims.
-#[derive(Clone, Copy, Debug)]
+/// How long a test publication leaves its claims open.
+pub const CLAIMS_OPEN_MS: Timestamp = 60 * 60 * 1_000;
+
+/// A private participant account, the public account its claims credit, its peer and who pays.
+#[derive(Clone, Debug)]
 pub struct Participant {
     pub account: AccountId,
+    pub recipient: AccountId,
+    pub peer_id: PeerId,
     pub fee_payer: Option<FeePayer>,
 }
 
 impl Participant {
     #[must_use]
-    pub const fn new(account: AccountId, fee_payer: Option<FeePayer>) -> Self {
-        Self { account, fee_payer }
+    pub fn new(account: AccountId, recipient: AccountId, fee_payer: Option<FeePayer>) -> Self {
+        Self {
+            account,
+            recipient,
+            peer_id: peer_id(),
+            fee_payer,
+        }
     }
+}
+
+/// The peer every test participant declares.
+#[must_use]
+pub fn peer_id() -> PeerId {
+    PeerId(vec![0x5a; 38])
 }
 
 /// Deploys the participation guest immutable; returns its program id.
@@ -92,8 +108,8 @@ pub fn openings(
         .collect()
 }
 
-/// Publishes `tree` as `period`'s first root or a fix, paid by the first funded public account, and
-/// waits for it.
+/// Publishes `tree` as `period`'s first root or a fix, open for [`CLAIMS_OPEN_MS`], paid by the
+/// first funded public account, and waits for it.
 pub async fn publish_period(
     ctx: &TestContext,
     program: AccountId,
@@ -101,21 +117,35 @@ pub async fn publish_period(
     tree: &MerkleTree,
     publishing: Publishing,
 ) -> Result<()> {
+    let claims_close_at = now()?.saturating_add(CLAIMS_OPEN_MS);
+    publish_closing_at(ctx, program, period, tree, publishing, claims_close_at).await
+}
+
+/// [`publish_period`] with its claims closing at `claims_close_at`.
+pub async fn publish_closing_at(
+    ctx: &TestContext,
+    program: AccountId,
+    period: Period,
+    tree: &MerkleTree,
+    publishing: Publishing,
+    claims_close_at: Timestamp,
+) -> Result<()> {
     let payer = ctx.existing_public_accounts()[0];
-    let (hash, _) = publish(
+    let published = publish(
         ctx.wallet(),
         program,
         &SigningKey::from_bytes(&ORACLE_SEED),
         period,
         tree,
         publishing,
+        claims_close_at,
         payer,
     )
     .await?;
-    wait_for_inclusion(ctx, hash).await
+    wait_for_inclusion(ctx, published.hash).await
 }
 
-/// Claims `openings` into `participant`, with the given record.
+/// Claims `openings` into `participant`, crediting its recipient, with the given record.
 pub async fn claim_into(
     ctx: &mut TestContext,
     program: AccountId,
@@ -129,6 +159,8 @@ pub async fn claim_into(
         wallet: ctx.wallet_mut(),
         program,
         participant: participant.account,
+        recipient: participant.recipient,
+        peer_id: participant.peer_id.clone(),
         fee_payer: participant.fee_payer,
         fee_params: FeeParams::default(),
     };

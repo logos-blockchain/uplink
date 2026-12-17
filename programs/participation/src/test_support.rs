@@ -8,7 +8,8 @@ use lee_core::{
     program::ReceiveInput,
 };
 use participation_core::{
-    MerkleIndex, MerkleNode, Message, Opening, Period, Revision, Signature, VoucherSecret, encode,
+    MerkleIndex, MerkleNode, Message, Opening, Period, Revision, Signature, Timestamp,
+    VoucherSecret, encode,
     merkle::MerkleTree,
     oracle::{Publication, publication_message},
     voucher::voucher_commitment,
@@ -78,6 +79,7 @@ pub fn sign(
     revision: Revision,
     root: MerkleNode,
     leaf_count: MerkleIndex,
+    claims_close_at: Timestamp,
 ) -> Signature {
     let publication = Publication {
         program: PROGRAM,
@@ -85,6 +87,7 @@ pub fn sign(
         revision,
         root,
         leaf_count,
+        claims_close_at,
     };
     SigningKey::from_bytes(&ORACLE_SEED)
         .sign(&publication_message(&publication))
