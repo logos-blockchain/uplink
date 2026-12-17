@@ -216,6 +216,8 @@ mod tests {
         /// publication would.
         close_after: Option<usize>,
         landed: usize,
+        /// A prover that fails every batch, as one that can't run the program does.
+        broken_prover: bool,
     }
 
     impl ClaimBackend for Fake {
@@ -231,6 +233,9 @@ mod tests {
             openings: &[Opening],
         ) -> Result<bool> {
             self.submitted.push(openings.len());
+            if self.broken_prover {
+                return Ok(false);
+            }
             let nullifiers: Vec<Nullifier> = openings
                 .iter()
                 .map(|opening| nullifier(&opening.secret))
@@ -345,6 +350,7 @@ mod tests {
             submitted: Vec::new(),
             close_after: None,
             landed: 0,
+            broken_prover: false,
         }
     }
 
@@ -402,6 +408,30 @@ mod tests {
         assert_eq!(fake.submitted, vec![8, 4, 4, 2, 1, 1, 2]);
         assert!(setup.record.contains(&elsewhere));
         assert_eq!(fake.spent.len(), 8);
+    }
+
+    #[tokio::test]
+    async fn a_broken_prover_stops_the_claim_and_records_nothing() {
+        let mut setup = setup(4, "prover");
+        let mut fake = fake(&setup.tree);
+        fake.broken_prover = true;
+
+        let error = run(&mut fake, &mut setup).await.unwrap_err();
+        // No voucher is spent, so none may be taken for claimed elsewhere: a later claim, with a
+        // working prover, must still try them all.
+        assert!(
+            setup
+                .openings
+                .iter()
+                .all(|opening| !setup.record.contains(&nullifier(&opening.secret))),
+            "{error:#}"
+        );
+        assert!(
+            ClaimedRecord::open(&setup.record.path.clone())
+                .unwrap()
+                .nullifiers
+                .is_empty()
+        );
     }
 
     #[tokio::test]
