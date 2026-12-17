@@ -121,6 +121,7 @@ async fn main() -> Result<()> {
             payer,
             record,
         } => {
+            check_r0vm()?;
             let record = match record {
                 Some(path) => path,
                 None => wallet_home()?.join("participation-claimed"),
@@ -234,6 +235,24 @@ async fn find(
         period = period.checked_add(1).context("period overflow")?;
     }
     Ok(found)
+}
+
+/// Refuses an `r0vm` that can't prove for this build before any claim is proved: risc0 reports
+/// the mismatch only once a claim runs, as the same error as the program failing the claim.
+fn check_r0vm() -> Result<()> {
+    // A build with risc0's `prove` feature proves in-process, without `r0vm`.
+    if risc0_zkvm::default_prover().get_name() != "ipc" {
+        return Ok(());
+    }
+    // Finds `r0vm` the way risc0 will, and checks its version the way risc0 does.
+    let version = risc0_zkvm::get_version()?;
+    risc0_zkvm::ApiClient::from_env().map(drop).with_context(|| {
+        format!(
+            "claims are proved with r0vm, which must be version {}.{} for this build (risc0-zkvm \
+             {version})",
+            version.major, version.minor
+        )
+    })
 }
 
 fn wallet_home() -> Result<PathBuf> {
