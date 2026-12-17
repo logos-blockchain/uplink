@@ -2,11 +2,14 @@
 //!
 //! The wallet is given each voucher's secret and Merkle path, and the root and leaf count they were
 //! built for; how it gets them is outside this crate. It checks every opening before proving any,
-//! so a batch fails only on a voucher already claimed, or the period changing under it. It never
-//! looks up a nullifier on its own: a voucher already claimed elsewhere makes its batch fail, and
-//! the wallet narrows the batch down by halves to find it. That failure is usually local (proving
-//! runs the public part against the state the wallet reads to build the transaction), and a charged
-//! revert only when the voucher is claimed between that read and inclusion.
+//! so a batch fails on a voucher already claimed, the period changing under it, or a prover that
+//! can't run the program. It doesn't look up a nullifier before claiming: a voucher already claimed
+//! elsewhere makes its batch fail, and the wallet narrows the batch down by halves to find it. That
+//! failure is usually local (proving runs the public part against the state the wallet reads to
+//! build the transaction), and a charged revert only when the voucher is claimed between that read
+//! and inclusion. Neither says why the batch failed, so a voucher failing alone is recorded as
+//! claimed elsewhere only once its nullifier is found spent on chain; any other failure stops the
+//! claim.
 
 use std::{
     collections::BTreeSet,
@@ -76,6 +79,16 @@ impl ClaimedRecord {
     }
 }
 
+/// How a submitted batch ended.
+#[derive(Debug)]
+pub enum Submitted {
+    /// It landed: its vouchers are claimed.
+    Landed,
+    /// The program failed it, locally or as a charged revert. A voucher already claimed fails its
+    /// batch this way, and so does a prover that can't run the program.
+    Failed(anyhow::Error),
+}
+
 /// What a claim sends against: the period's root, and where to submit batches.
 #[expect(
     async_fn_in_trait,
@@ -85,15 +98,18 @@ pub trait ClaimBackend {
     /// The period's current published state.
     async fn period_state(&mut self, period: Period) -> Result<Option<PeriodState>>;
 
-    /// Proves and submits one batch, waiting for it to land; `false` if it failed, locally or as a
-    /// charged revert.
+    /// Proves and submits one batch, waiting for it to land. A failure that can't come from a
+    /// voucher already claimed (the wallet's, the network's) is an error.
     async fn submit(
         &mut self,
         period: Period,
         root: MerkleNode,
         leaf_count: MerkleIndex,
         openings: &[Opening],
-    ) -> Result<bool>;
+    ) -> Result<Submitted>;
+
+    /// Whether `nf` is spent on chain.
+    async fn is_spent(&mut self, nf: &Nullifier) -> Result<bool>;
 }
 
 /// What a claim did with the vouchers it was given.
@@ -137,16 +153,28 @@ pub async fn claim(
     while let Some(batch) = pending.pop() {
         report.batches = report.batches.saturating_add(1);
         let nullifiers = batch.iter().map(|opening| nullifier(&opening.secret));
-        if backend.submit(period, root, leaf_count, &batch).await? {
-            report.claimed = report.claimed.saturating_add(batch.len());
-            record.add(nullifiers)?;
-            continue;
-        }
+        let failure = match backend.submit(period, root, leaf_count, &batch).await? {
+            Submitted::Landed => {
+                report.claimed = report.claimed.saturating_add(batch.len());
+                record.add(nullifiers)?;
+                continue;
+            }
+            Submitted::Failed(failure) => failure,
+        };
         // A fix replacing the root makes every claim fail: that isn't a spent voucher.
         ensure_current(backend, period, root, leaf_count).await?;
-        if let [_] = batch.as_slice() {
+        if let [opening] = batch.as_slice() {
+            // Only the chain says the voucher is spent: a prover that can't run the program fails
+            // every voucher alone too, and recording them would skip them for good.
+            let nf = nullifier(&opening.secret);
+            if !backend.is_spent(&nf).await? {
+                return Err(failure.context(format!(
+                    "the voucher at leaf {} failed alone and is not claimed on chain",
+                    opening.path.index
+                )));
+            }
             report.claimed_elsewhere = report.claimed_elsewhere.saturating_add(1);
-            record.add(nullifiers)?;
+            record.add([nf])?;
             continue;
         }
         let (first, second) = batch.split_at(batch.len().div_ceil(2));
@@ -203,6 +231,7 @@ async fn ensure_current(
 
 #[cfg(test)]
 mod tests {
+    use anyhow::anyhow;
     use participation_core::{VoucherSecret, merkle::MerkleTree, voucher::voucher_commitment};
 
     use super::*;
@@ -216,6 +245,8 @@ mod tests {
         /// publication would.
         close_after: Option<usize>,
         landed: usize,
+        /// A prover that fails every batch, as one that can't run the program does.
+        broken_prover: bool,
     }
 
     impl ClaimBackend for Fake {
@@ -229,8 +260,13 @@ mod tests {
             root: MerkleNode,
             _leaf_count: MerkleIndex,
             openings: &[Opening],
-        ) -> Result<bool> {
+        ) -> Result<Submitted> {
             self.submitted.push(openings.len());
+            if self.broken_prover {
+                return Ok(Submitted::Failed(anyhow!(
+                    "incompatible server version: 3.0.6"
+                )));
+            }
             let nullifiers: Vec<Nullifier> = openings
                 .iter()
                 .map(|opening| nullifier(&opening.secret))
@@ -240,7 +276,7 @@ mod tests {
                 .as_ref()
                 .is_some_and(|state| state.root == root && !state.closed);
             if !current || nullifiers.iter().any(|nf| self.spent.contains(nf)) {
-                return Ok(false);
+                return Ok(Submitted::Failed(anyhow!("voucher already claimed")));
             }
             self.spent.extend(nullifiers);
             self.landed = self.landed.saturating_add(1);
@@ -249,7 +285,11 @@ mod tests {
             {
                 state.closed = true;
             }
-            Ok(true)
+            Ok(Submitted::Landed)
+        }
+
+        async fn is_spent(&mut self, nf: &Nullifier) -> Result<bool> {
+            Ok(self.spent.contains(nf))
         }
     }
 
@@ -292,8 +332,12 @@ mod tests {
             root: MerkleNode,
             leaf_count: MerkleIndex,
             openings: &[Opening],
-        ) -> Result<bool> {
+        ) -> Result<Submitted> {
             self.inner.submit(period, root, leaf_count, openings).await
+        }
+
+        async fn is_spent(&mut self, nf: &Nullifier) -> Result<bool> {
+            self.inner.is_spent(nf).await
         }
     }
 
@@ -345,6 +389,7 @@ mod tests {
             submitted: Vec::new(),
             close_after: None,
             landed: 0,
+            broken_prover: false,
         }
     }
 
@@ -402,6 +447,36 @@ mod tests {
         assert_eq!(fake.submitted, vec![8, 4, 4, 2, 1, 1, 2]);
         assert!(setup.record.contains(&elsewhere));
         assert_eq!(fake.spent.len(), 8);
+    }
+
+    #[tokio::test]
+    async fn a_broken_prover_stops_the_claim_and_records_nothing() {
+        let mut setup = setup(4, "prover");
+        let mut fake = fake(&setup.tree);
+        fake.broken_prover = true;
+
+        let error = run(&mut fake, &mut setup).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("incompatible server version"),
+            "{error:#}"
+        );
+        // The halving still narrows down to one voucher, which is then found unspent.
+        assert_eq!(fake.submitted, vec![4, 2, 1]);
+        // No voucher is spent, so none may be taken for claimed elsewhere: a later claim, with a
+        // working prover, must still try them all.
+        assert!(
+            setup
+                .openings
+                .iter()
+                .all(|opening| !setup.record.contains(&nullifier(&opening.secret))),
+            "{error:#}"
+        );
+        assert!(
+            ClaimedRecord::open(&setup.record.path.clone())
+                .unwrap()
+                .nullifiers
+                .is_empty()
+        );
     }
 
     #[tokio::test]

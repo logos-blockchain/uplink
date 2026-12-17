@@ -8846,6 +8846,7 @@ dependencies = [
  "participation_core",
  "participation_oracle",
  "participation_wallet",
+ "risc0-zkvm",
  "tokio",
  "url",
  "wallet",
