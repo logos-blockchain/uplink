@@ -1,6 +1,7 @@
 //! The oracle: builds a period's tree from its voucher commitments, signs its root for the period's
 //! next revision, and publishes it.
 
+use core::time::Duration;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -9,9 +10,10 @@ use common::HashType;
 use ed25519_dalek::{Signer as _, SigningKey};
 use lee::{AccountId, program::Program};
 use participation_core::{
-    MerkleIndex, MerkleNode, MerklePath, Message, Period, PeriodState, Revision, VoucherCm,
+    MerkleIndex, MerkleNode, MerklePath, Message, Period, PeriodState, Revision, Timestamp,
+    VoucherCm,
     actors::{period_actor, period_seed},
-    closed_by, decode,
+    decode,
     merkle::MerkleTree,
     oracle::{Publication, publication_message},
     predecessor,
@@ -26,6 +28,32 @@ pub mod service;
 pub enum Publishing {
     First,
     Fix,
+}
+
+/// How long a period's claims stay open: until `grace` after the period ends, and at least
+/// `min_open` after its publication, so a late publication still leaves time to claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClaimWindow {
+    pub grace: Duration,
+    pub min_open: Duration,
+}
+
+impl ClaimWindow {
+    pub const DEFAULT: Self = Self {
+        grace: Duration::from_hours(48),
+        min_open: Duration::from_hours(24),
+    };
+
+    /// The deadline of a period ending at `period_end`, published at `now`.
+    pub fn closes_at(&self, period_end: Timestamp, now: Timestamp) -> Result<Timestamp> {
+        let after = |at: Timestamp, span: Duration| {
+            u64::try_from(span.as_millis())
+                .ok()
+                .and_then(|span| at.checked_add(span))
+                .context("the claim deadline is out of range")
+        };
+        Ok(after(period_end, self.grace)?.max(after(now, self.min_open)?))
+    }
 }
 
 /// Every voucher's path under one published root. Test tooling, so end-to-end tests have paths to
@@ -60,6 +88,22 @@ impl PathsFile {
     }
 }
 
+/// What a publication sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Published {
+    pub hash: HashType,
+    pub revision: Revision,
+    pub claims_close_at: Timestamp,
+}
+
+/// The time now, as block timestamps count it.
+pub fn now() -> Result<Timestamp> {
+    let since_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .context("the clock is before the Unix epoch")?;
+    u64::try_from(since_epoch.as_millis()).context("the clock is out of range")
+}
+
 /// Reads a file of 32-byte voucher commitments, in slot order.
 pub fn read_commitments(bytes: &[u8]) -> Result<Vec<VoucherCm>> {
     ensure!(!bytes.is_empty(), "a period has at least one voucher");
@@ -71,7 +115,7 @@ pub fn read_commitments(bytes: &[u8]) -> Result<Vec<VoucherCm>> {
     Ok(chunks.iter().copied().map(VoucherCm).collect())
 }
 
-/// The signed `Publish` of `tree` as `period`'s `revision`.
+/// The signed `Publish` of `tree` as `period`'s `revision`, closing claims at `claims_close_at`.
 #[must_use]
 pub fn publication(
     key: &SigningKey,
@@ -79,6 +123,7 @@ pub fn publication(
     period: Period,
     revision: Revision,
     tree: &MerkleTree,
+    claims_close_at: Timestamp,
 ) -> Message {
     let publication = Publication {
         program,
@@ -86,28 +131,41 @@ pub fn publication(
         revision,
         root: tree.root(),
         leaf_count: tree.leaf_count(),
+        claims_close_at,
     };
     Message::Publish {
         period,
         root: tree.root(),
         leaf_count: tree.leaf_count(),
+        claims_close_at,
         signature: key.sign(&publication_message(&publication)).to_bytes(),
     }
 }
 
-/// The revision a publication of `period` must be signed for, given its current state.
-pub fn next_revision(state: Option<&PeriodState>, publishing: Publishing) -> Result<Revision> {
+/// The revision and deadline a publication must be signed for, given the period's state.
+///
+/// A fix keeps the current deadline unless `claims_close_at` is later, and is refused once the
+/// current one has passed at `now`.
+pub fn next_revision(
+    state: Option<&PeriodState>,
+    publishing: Publishing,
+    claims_close_at: Timestamp,
+    now: Timestamp,
+) -> Result<(Revision, Timestamp)> {
     match (state, publishing) {
-        (None, Publishing::First) => Ok(0),
+        (None, Publishing::First) => Ok((0, claims_close_at)),
         (None, Publishing::Fix) => bail!("the period has no root to fix"),
         (Some(_), Publishing::First) => bail!("the period already has a root; fix it instead"),
-        (Some(state), Publishing::Fix) if state.closed => {
-            bail!("the period is closed: its claims are over")
+        (Some(state), Publishing::Fix) if now >= state.claims_close_at => {
+            bail!("the period's claims closed at {}", state.claims_close_at)
         }
-        (Some(state), Publishing::Fix) => state
-            .revision
-            .checked_add(1)
-            .context("the period has no revisions left"),
+        (Some(state), Publishing::Fix) => Ok((
+            state
+                .revision
+                .checked_add(1)
+                .context("the period has no revisions left")?,
+            claims_close_at.max(state.claims_close_at),
+        )),
     }
 }
 
@@ -123,10 +181,15 @@ pub async fn period_state(
     Ok(account.and_then(|account| decode(account.data.actor_state(program))))
 }
 
-/// Publishes `tree` as `period`'s first root or a fix, paid by `payer`.
+/// Publishes `tree` as `period`'s first root or a fix, paid by `payer`, closing its claims at
+/// `claims_close_at` (a fix keeps a later current deadline).
 ///
-/// Returns the transaction hash and the revision it was signed for. The transaction always carries
-/// the period's PDA evidence, which the runtime uses only when the period is new.
+/// The transaction always carries the period's PDA evidence, which the runtime uses only when the
+/// period is new.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a separate input of the publication"
+)]
 pub async fn publish(
     wallet: &WalletCore<impl wallet::WalletSequencerClient>,
     program: AccountId,
@@ -134,25 +197,26 @@ pub async fn publish(
     period: Period,
     tree: &MerkleTree,
     publishing: Publishing,
+    claims_close_at: Timestamp,
     payer: AccountId,
-) -> Result<(HashType, Revision)> {
+) -> Result<Published> {
     let state = period_state(wallet, program, period).await?;
-    let revision = next_revision(state.as_ref(), publishing)?;
+    let (revision, claims_close_at) =
+        next_revision(state.as_ref(), publishing, claims_close_at, now()?)?;
     // Periods are published in order: the program refuses otherwise, so say why first.
     let mut touched = vec![period];
-    if revision == 0 {
-        if let Some(previous) = predecessor(period) {
-            ensure!(
-                period_state(wallet, program, previous).await?.is_some(),
-                "period {previous} must be published before period {period}"
-            );
-            touched.push(previous);
-        }
-        touched.extend(closed_by(period));
+    if revision == 0
+        && let Some(previous) = predecessor(period)
+    {
+        ensure!(
+            period_state(wallet, program, previous).await?.is_some(),
+            "period {previous} must be published before period {period}"
+        );
+        touched.push(previous);
     }
-    let message = publication(key, program, period, revision, tree);
-    // The period's actor, and on a first publication its predecessor's and the closed period's,
-    // which it messages: each always carrying its PDA evidence.
+    let message = publication(key, program, period, revision, tree, claims_close_at);
+    // The period's actor, and on a first publication its predecessor's, which it messages: each
+    // always carrying its PDA evidence.
     let mentions = touched
         .into_iter()
         .map(|touched_period| {
@@ -173,7 +237,11 @@ pub async fn publish(
         )
         .await
         .map_err(|error| anyhow::anyhow!("the publication was not sent: {error}"))?;
-    Ok((hash, revision))
+    Ok(Published {
+        hash,
+        revision,
+        claims_close_at,
+    })
 }
 
 #[cfg(test)]
@@ -204,7 +272,7 @@ mod tests {
             root,
             leaf_count,
             ..
-        } = publication(&key, program, 3, 2, &tree)
+        } = publication(&key, program, 3, 2, &tree, 11)
         else {
             panic!("a publication is a Publish")
         };
@@ -214,6 +282,7 @@ mod tests {
             revision: 2,
             root,
             leaf_count,
+            claims_close_at: 11,
         };
         assert!(verify_publication(&signed, &signature));
         assert!(!verify_publication(
@@ -226,28 +295,52 @@ mod tests {
     }
 
     #[test]
-    fn the_revision_follows_the_period_state() {
+    fn the_revision_and_deadline_follow_the_period_state() {
         let state = PeriodState {
             period: 3,
             revision: 4,
             root: [1; 32],
             leaf_count: 2,
-            closed: false,
+            claims_close_at: 100,
         };
-        assert_eq!(next_revision(None, Publishing::First).unwrap(), 0);
-        assert_eq!(next_revision(Some(&state), Publishing::Fix).unwrap(), 5);
-        assert!(next_revision(None, Publishing::Fix).is_err());
-        assert!(next_revision(Some(&state), Publishing::First).is_err());
+        assert_eq!(
+            next_revision(None, Publishing::First, 50, 0).unwrap(),
+            (0, 50)
+        );
+        assert_eq!(
+            next_revision(Some(&state), Publishing::Fix, 150, 99).unwrap(),
+            (5, 150)
+        );
+        // A fix keeps a later current deadline.
+        assert_eq!(
+            next_revision(Some(&state), Publishing::Fix, 60, 0).unwrap(),
+            (5, 100)
+        );
+        assert!(next_revision(None, Publishing::Fix, 50, 0).is_err());
+        assert!(next_revision(Some(&state), Publishing::First, 50, 0).is_err());
         let last = PeriodState {
             revision: Revision::MAX,
             ..state
         };
-        assert!(next_revision(Some(&last), Publishing::Fix).is_err());
-        let closed = PeriodState {
-            closed: true,
-            ..state
+        assert!(next_revision(Some(&last), Publishing::Fix, 150, 0).is_err());
+        assert!(next_revision(Some(&state), Publishing::Fix, 150, 100).is_err());
+    }
+
+    #[test]
+    fn claims_close_after_the_grace_and_never_too_soon_after_publication() {
+        let window = ClaimWindow {
+            grace: Duration::from_secs(2),
+            min_open: Duration::from_secs(1),
         };
-        assert!(next_revision(Some(&closed), Publishing::Fix).is_err());
+        // Published on time: the grace after the period ends.
+        assert_eq!(window.closes_at(10_000, 10_500).unwrap(), 12_000);
+        // Published late: a full `min_open` after publication.
+        assert_eq!(window.closes_at(10_000, 11_500).unwrap(), 12_500);
+        assert!(window.closes_at(u64::MAX, 0).is_err());
+        assert_eq!(
+            ClaimWindow::DEFAULT.closes_at(0, 0).unwrap(),
+            2 * 24 * 60 * 60 * 1_000
+        );
     }
 
     #[test]

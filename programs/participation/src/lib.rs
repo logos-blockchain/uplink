@@ -17,14 +17,29 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
             period,
             root,
             leaf_count,
+            claims_close_at,
             signature,
-        } => period::publish(input, period, root, leaf_count, &signature),
+        } => period::publish(input, period, root, leaf_count, claims_close_at, &signature),
         Message::ProveClaim {
             period,
             root,
             leaf_count,
             openings,
-        } => participant::prove_claim(input, period, root, leaf_count, &openings),
+            recipient,
+            recipient_key,
+            peer_id,
+        } => participant::prove_claim(
+            input,
+            participant::Claim {
+                period,
+                root,
+                leaf_count,
+                openings: &openings,
+                recipient,
+                recipient_key,
+                peer_id,
+            },
+        ),
         Message::Claim {
             period,
             root,
@@ -33,8 +48,6 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
         } => period::claim(input, period, root, leaf_count, nullifiers),
         Message::Spend { period } => nullifier::spend(input, period),
         Message::ConfirmPublished { period } => period::confirm_published(input, period),
-        Message::Close { period } => period::close(input, period),
-        Message::Redeem { recipient, points } => participant::redeem(input, recipient, points),
-        Message::Credit { points } => recipient::credit(input, points),
+        Message::Credit { period, points } => recipient::credit(input, period, points),
     }
 }

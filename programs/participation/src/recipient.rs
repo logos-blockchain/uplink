@@ -1,23 +1,26 @@
-//! The recipient: a public account's actor, holding the points redeemed to it.
+//! The recipient: a public account's actor, holding the points credited to it per period.
+//!
+//! `Credit` must only ever be sent by `prove_claim`, in the transaction whose period `Claim` bounds
+//! it by the period's deadline.
 
 use lee_core::program::{ReceiveInput, Response};
-use participation_core::{PublicPoints, decode, encode};
+use participation_core::{Period, Points, PublicPoints, decode, encode};
 
-/// Adds redeemed points to the recipient, which must have authorized them.
-pub fn credit(input: &ReceiveInput, points: u64) -> Response {
+/// Adds a claim's points to the recipient's for `period`; the recipient must have authorized them.
+pub fn credit(input: &ReceiveInput, period: Period, points: Points) -> Response {
     assert!(
         input.from_own_program(),
-        "only a participant credits redeemed points"
+        "only a participant credits claimed points"
     );
     assert!(
         input.is_authorized(),
         "the recipient must authorize the points it receives"
     );
     let mut state: PublicPoints = decode(&input.pre_state).unwrap_or_default();
-    state.points = state
-        .points
+    let total = state.points.entry(period).or_default();
+    *total = total
         .checked_add(points)
-        .expect("public points fit in u64");
+        .expect("public points fit in Points");
     Response::set_state(encode(&state))
 }
 
@@ -34,6 +37,8 @@ mod tests {
         test_support::{PROGRAM, deliver},
     };
 
+    const PERIOD: participation_core::Period = 3;
+
     const fn recipient() -> Actor {
         Actor::new(AccountId::new([7; 32]), PROGRAM)
     }
@@ -45,10 +50,13 @@ mod tests {
     fn credit_from(
         from: Option<Actor>,
         authorized: bool,
-        points: u64,
+        points: Points,
         pre_state: &[u8],
     ) -> Response {
-        let message = Message::Credit { points };
+        let message = Message::Credit {
+            period: PERIOD,
+            points,
+        };
         let mut input = deliver(recipient(), from, pre_state, &message);
         if authorized {
             input.grants = BTreeSet::from([recipient()]);
@@ -65,31 +73,40 @@ mod tests {
         )
     }
 
-    #[test]
-    fn a_first_credit_opens_the_balance() {
-        let response = credit_from(Some(participant()), true, 5, &[]);
-        assert_eq!(stored(&response), Some(PublicPoints { points: 5 }));
+    fn public(points: &[(participation_core::Period, Points)]) -> PublicPoints {
+        PublicPoints {
+            points: points.iter().copied().collect(),
+        }
     }
 
     #[test]
-    fn credits_add_up() {
+    fn a_first_credit_opens_the_period() {
+        let response = credit_from(Some(participant()), true, 5, &[]);
+        assert_eq!(stored(&response), Some(public(&[(PERIOD, 5)])));
+    }
+
+    #[test]
+    fn credits_add_up_within_a_period_and_keep_the_others() {
         let response = credit_from(
             Some(participant()),
             true,
             5,
-            &encode(&PublicPoints { points: 3 }),
+            &encode(&public(&[(PERIOD - 1, 2), (PERIOD, 3)])),
         );
-        assert_eq!(stored(&response), Some(PublicPoints { points: 8 }));
+        assert_eq!(
+            stored(&response),
+            Some(public(&[(PERIOD - 1, 2), (PERIOD, 8)]))
+        );
     }
 
     #[test]
-    #[should_panic(expected = "public points fit in u64")]
-    fn a_full_balance_does_not_wrap() {
+    #[should_panic(expected = "public points fit in Points")]
+    fn a_full_period_does_not_wrap() {
         let _response = credit_from(
             Some(participant()),
             true,
             1,
-            &encode(&PublicPoints { points: u64::MAX }),
+            &encode(&public(&[(PERIOD, Points::MAX)])),
         );
     }
 
@@ -107,13 +124,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "only a participant credits redeemed points")]
+    #[should_panic(expected = "only a participant credits claimed points")]
     fn a_credit_as_the_root_call_fails() {
         let _response = credit_from(None, true, 5, &[]);
     }
 
     #[test]
-    #[should_panic(expected = "only a participant credits redeemed points")]
+    #[should_panic(expected = "only a participant credits claimed points")]
     fn a_credit_from_another_program_fails() {
         let outside = Some(Actor::new(AccountId::new([4; 32]), AccountId::new([2; 32])));
         let _response = credit_from(outside, true, 5, &[]);

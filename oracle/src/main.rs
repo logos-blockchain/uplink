@@ -9,7 +9,8 @@
 //! The wallet is loaded the way the LEZ `wallet` binary loads it (`LEE_WALLET_HOME_DIR`), and pays
 //! each publication from `--payer`. A period's commitments come from a Bedrock node's finalized
 //! blocks (`--node`) or from a file (`--commitments`). `run` publishes every period from the node
-//! as it becomes final, as a long-running service.
+//! as it becomes final, as a long-running service. A period's claims close `--grace-secs` after it
+//! ends, and no sooner than `--min-open-secs` after its publication.
 
 use core::time::Duration;
 use std::path::PathBuf;
@@ -18,11 +19,11 @@ use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use ed25519_dalek::SigningKey;
 use lee::AccountId;
-use participation_core::{Period, merkle::MerkleTree};
+use participation_core::{Period, Timestamp, VoucherCm, merkle::MerkleTree};
 use participation_oracle::{
-    PathsFile, Publishing,
+    ClaimWindow, PathsFile, Publishing,
     bedrock::{BedrockNode, PeriodVouchers, Schedule},
-    period_state, publish, read_commitments,
+    now, period_state, publish, read_commitments,
     service::Service,
 };
 use url::Url;
@@ -70,6 +71,12 @@ struct PublishArgs {
     out: Option<PathBuf>,
     #[command(flatten)]
     schedule: ScheduleArgs,
+    #[command(flatten)]
+    window: WindowArgs,
+    /// The claim deadline, in milliseconds since the Unix epoch, instead of the one the window
+    /// gives. Required with `--commitments`, which carry no period end.
+    #[arg(long)]
+    claims_close_at: Option<Timestamp>,
     /// With `--node`, wait for the period to be final instead of failing.
     #[arg(long)]
     wait: bool,
@@ -82,6 +89,8 @@ struct RunArgs {
     node: Url,
     #[command(flatten)]
     schedule: ScheduleArgs,
+    #[command(flatten)]
+    window: WindowArgs,
     /// File holding the oracle's 32-byte Ed25519 secret key, as hex.
     #[arg(long)]
     key_file: PathBuf,
@@ -116,6 +125,26 @@ struct ScheduleArgs {
     period_secs: u64,
 }
 
+/// How long each period's claims stay open.
+#[derive(clap::Args)]
+struct WindowArgs {
+    /// Seconds after a period ends that its claims close.
+    #[arg(long, default_value_t = ClaimWindow::DEFAULT.grace.as_secs())]
+    grace_secs: u64,
+    /// The fewest seconds a period's claims stay open after its publication.
+    #[arg(long, default_value_t = ClaimWindow::DEFAULT.min_open.as_secs())]
+    min_open_secs: u64,
+}
+
+impl WindowArgs {
+    const fn window(&self) -> ClaimWindow {
+        ClaimWindow {
+            grace: Duration::from_secs(self.grace_secs),
+            min_open: Duration::from_secs(self.min_open_secs),
+        }
+    }
+}
+
 impl ScheduleArgs {
     fn schedule(&self) -> Result<Schedule> {
         Ok(Schedule {
@@ -146,6 +175,7 @@ async fn main() -> Result<()> {
                 payer: run_args.payer,
                 node: BedrockNode::new(run_args.node),
                 schedule: run_args.schedule.schedule()?,
+                window: run_args.window.window(),
             };
             service
                 .run(
@@ -160,10 +190,11 @@ async fn main() -> Result<()> {
         Command::Show { period } => {
             match period_state(&wallet, args.program, period).await? {
                 Some(state) => println!(
-                    "period {period}: revision {}, root {}, {} vouchers",
+                    "period {period}: revision {}, root {}, {} vouchers, claims close at {}",
                     state.revision,
                     hex::encode(state.root),
-                    state.leaf_count
+                    state.leaf_count,
+                    state.claims_close_at
                 ),
                 None => println!("period {period} is not published"),
             }
@@ -178,54 +209,73 @@ async fn run_publish(
     args: PublishArgs,
     publishing: Publishing,
 ) -> Result<()> {
-    let cms = if let Some(node) = &args.source.node {
-        node_commitments(node, args.period, &args.schedule, args.wait).await?
+    let (cms, claims_close_at) = if let Some(node) = &args.source.node {
+        let (cms, ends_at) = node_commitments(node, args.period, &args.schedule, args.wait).await?;
+        let closes_at = match args.claims_close_at {
+            Some(at) => at,
+            None => args.window.window().closes_at(ends_at, now()?)?,
+        };
+        (cms, closes_at)
     } else {
         let path = args
             .source
             .commitments
             .as_ref()
             .context("pass --node or --commitments")?;
-        read_commitments(
+        let cms = read_commitments(
             &std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?,
-        )?
+        )?;
+        (
+            cms,
+            args.claims_close_at
+                .context("--commitments needs --claims-close-at: a file has no period end")?,
+        )
     };
     let key = read_key(&args.key_file)?;
     let tree = MerkleTree::build(&cms);
-    let (hash, revision) = publish(
+    let published = publish(
         wallet,
         program,
         &key,
         args.period,
         &tree,
         publishing,
+        claims_close_at,
         args.payer,
     )
     .await?;
     println!(
-        "period {}: revision {revision}, root {}, {} vouchers, transaction {hash}",
+        "period {}: revision {}, root {}, {} vouchers, claims close at {}, transaction {}",
         args.period,
+        published.revision,
         hex::encode(tree.root()),
-        tree.leaf_count()
+        tree.leaf_count(),
+        published.claims_close_at,
+        published.hash
     );
     if let Some(out) = args.out {
-        PathsFile::new(args.period, revision, &tree, &cms).write(&out)?;
+        PathsFile::new(args.period, published.revision, &tree, &cms).write(&out)?;
     }
     Ok(())
 }
 
-/// The period's commitments from the node's finalized blocks, waiting for them with `--wait`.
+/// The period's commitments from the node's finalized blocks, and when it ended, waiting for them
+/// with `--wait`.
 async fn node_commitments(
     node: &Url,
     period: Period,
     schedule: &ScheduleArgs,
     wait: bool,
-) -> Result<Vec<participation_core::VoucherCm>> {
+) -> Result<(Vec<VoucherCm>, Timestamp)> {
     let node = BedrockNode::new(node.clone());
     let schedule = schedule.schedule()?;
     loop {
         match node.period_vouchers(&schedule, period).await? {
-            PeriodVouchers::Final { slots, vouchers } => {
+            PeriodVouchers::Final {
+                slots,
+                vouchers,
+                ends_at,
+            } => {
                 anyhow::ensure!(
                     !vouchers.is_empty(),
                     "period {period} (slots {slots:?}) has no blocks: there is nothing to publish"
@@ -234,7 +284,7 @@ async fn node_commitments(
                     "period {period}: slots {slots:?}, {} vouchers from the node",
                     vouchers.len()
                 );
-                return Ok(vouchers);
+                return Ok((vouchers, ends_at));
             }
             PeriodVouchers::Pending { slots, lib_slot } if wait => {
                 println!(

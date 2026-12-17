@@ -18,7 +18,7 @@ use futures::StreamExt as _;
 use logos_blockchain_common_http_client::{CommonHttpClient, ProcessedBlockEvent, TimeInfo};
 use logos_blockchain_core::{header::HeaderId, proofs::leader_proof::LeaderProof as _};
 use logos_blockchain_http_api_common::queries::{BlockFilter, BlockSortOrder, BlocksStreamQuery};
-use participation_core::{Period, VoucherCm};
+use participation_core::{Period, Timestamp, VoucherCm};
 use url::Url;
 
 /// How long a period lasts: a few minutes, while the program is under test.
@@ -27,6 +27,8 @@ pub const DEFAULT_PERIOD_LENGTH: Duration = Duration::from_mins(3);
 /// The chain's slots against time since genesis, across its eras.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Clock {
+    /// When genesis starts, in milliseconds since the Unix epoch.
+    genesis_ms: Timestamp,
     eras: Vec<Era>,
 }
 
@@ -41,11 +43,18 @@ struct Era {
 
 impl Clock {
     pub fn new(time: &TimeInfo) -> Result<Self> {
-        Self::from_eras(
-            time.era_timings.iter().map(|(epoch, timing)| {
-                (*epoch, timing.slot_duration, timing.slots_per_epoch.get())
-            }),
+        let genesis_ms = u64::try_from(
+            time.genesis_time
+                .unix_timestamp_nanos()
+                .div_euclid(1_000_000),
         )
+        .context("the node's genesis is before the Unix epoch")?;
+        Ok(Self {
+            genesis_ms,
+            ..Self::from_eras(time.era_timings.iter().map(|(epoch, timing)| {
+                (*epoch, timing.slot_duration, timing.slots_per_epoch.get())
+            }))?
+        })
     }
 
     /// From each era's first epoch, slot duration and slots per epoch, in order.
@@ -95,7 +104,10 @@ impl Clock {
             previous = Some((era, epoch, slots_per_epoch));
         }
         ensure!(!built.is_empty(), "the node reports no eras");
-        Ok(Self { eras: built })
+        Ok(Self {
+            genesis_ms: 0,
+            eras: built,
+        })
     }
 
     /// When `slot` starts, in milliseconds since genesis.
@@ -148,8 +160,8 @@ impl Schedule {
         }
     }
 
-    /// The slots that start inside `period`.
-    pub fn slots(&self, clock: &Clock, period: Period) -> Result<Range<u64>> {
+    /// When `period` starts and ends, in milliseconds since genesis.
+    fn bounds(&self, clock: &Clock, period: Period) -> Result<(u64, u64)> {
         let length_ms = u64::try_from(self.length.as_millis()).context("the period is too long")?;
         let start_ms = length_ms
             .checked_mul(u64::from(period))
@@ -158,6 +170,21 @@ impl Schedule {
         let end_ms = start_ms
             .checked_add(length_ms)
             .context("the period is out of range")?;
+        Ok((start_ms, end_ms))
+    }
+
+    /// When `period` ends, in milliseconds since the Unix epoch.
+    pub fn ends_at(&self, clock: &Clock, period: Period) -> Result<Timestamp> {
+        let (_, end_ms) = self.bounds(clock, period)?;
+        clock
+            .genesis_ms
+            .checked_add(end_ms)
+            .context("the period is out of range")
+    }
+
+    /// The slots that start inside `period`.
+    pub fn slots(&self, clock: &Clock, period: Period) -> Result<Range<u64>> {
+        let (start_ms, end_ms) = self.bounds(clock, period)?;
         let slots = clock.first_slot_from(start_ms)?..clock.first_slot_from(end_ms)?;
         ensure!(
             !slots.is_empty(),
@@ -172,10 +199,11 @@ impl Schedule {
 pub enum PeriodVouchers {
     /// The period's last slot is not final yet.
     Pending { slots: Range<u64>, lib_slot: u64 },
-    /// Every voucher in the period's canonical blocks, in slot order.
+    /// Every voucher in the period's canonical blocks, in slot order, and when the period ended.
     Final {
         slots: Range<u64>,
         vouchers: Vec<VoucherCm>,
+        ends_at: Timestamp,
     },
 }
 
@@ -227,7 +255,9 @@ impl BedrockNode {
             .time_info(self.url.clone())
             .await
             .context("failed to read the node's time info")?;
-        let slots = schedule.slots(&Clock::new(&time)?, period)?;
+        let clock = Clock::new(&time)?;
+        let slots = schedule.slots(&clock, period)?;
+        let ends_at = schedule.ends_at(&clock, period)?;
         let last_slot = slots.end.checked_sub(1).expect("the period has slots");
 
         let info = self
@@ -265,7 +295,11 @@ impl BedrockNode {
             Next::Is(info.lib)
         };
         let vouchers = period_vouchers(&blocks, &slots, before, next)?;
-        Ok(PeriodVouchers::Final { slots, vouchers })
+        Ok(PeriodVouchers::Final {
+            slots,
+            vouchers,
+            ends_at,
+        })
     }
 
     async fn immutable_blocks(
@@ -462,6 +496,18 @@ mod tests {
             length: 30 * SECOND,
         };
         assert_eq!(late.slots(&clock, 0).unwrap(), 25..55);
+    }
+
+    #[test]
+    fn a_period_ends_on_the_wall_clock_from_genesis() {
+        let clock = Clock {
+            genesis_ms: 1_000_000,
+            ..Clock::from_eras([(0, 4 * SECOND, 100)]).unwrap()
+        };
+        // From slot 10 (40 s in), three-minute periods.
+        let schedule = Schedule::from(10);
+        assert_eq!(schedule.ends_at(&clock, 0).unwrap(), 1_000_000 + 220_000);
+        assert_eq!(schedule.ends_at(&clock, 2).unwrap(), 1_000_000 + 580_000);
     }
 
     #[test]

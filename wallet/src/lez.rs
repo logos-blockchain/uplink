@@ -2,14 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow};
 use lee::{
     AccountId, Actor, error::LeeError, privacy_preserving_transaction::circuit::ProgramCatalog,
     program::Program,
 };
 use participation_core::{
-    MerkleIndex, MerkleNode, Message, Opening, ParticipationState, Period, PeriodState, Points,
-    PublicPoints,
+    MerkleIndex, MerkleNode, Message, Opening, ParticipationState, PeerId, Period, PeriodState,
+    Points, PublicPoints, Timestamp,
     actors::{nullifier_seed, period_actor, period_seed},
     decode,
     voucher::nullifier,
@@ -22,11 +22,14 @@ use wallet::{
 
 use crate::ClaimBackend;
 
-/// Claims into `participant`, a private account the wallet owns, against the program at `program`.
+/// Claims through `participant`, a private account the wallet owns, for the node `peer_id`,
+/// crediting `recipient`, a public account the wallet owns, against the program at `program`.
 pub struct LezBackend<'wallet, C: WalletSequencerClient> {
     pub wallet: &'wallet mut WalletCore<C>,
     pub program: AccountId,
     pub participant: AccountId,
+    pub recipient: AccountId,
+    pub peer_id: PeerId,
     /// Who pays each claim's fee. `None` lets the wallet choose among the claim's private
     /// accounts.
     pub fee_payer: Option<FeePayer>,
@@ -66,8 +69,8 @@ impl<C: WalletSequencerClient> LezBackend<'_, C> {
         }
     }
 
-    /// The accounts a claim declares: the participant, the period actor and each voucher's
-    /// nullifier actor, so the voucher secrets stay in the proof.
+    /// The accounts a claim declares: the participant, the period actor, each voucher's nullifier
+    /// actor, so the voucher secrets stay in the proof, and the recipient, signing for its points.
     fn claim_mentions(&self, period: Period, openings: &[Opening]) -> Vec<AccountMention> {
         let public = |seed| {
             AccountIdentity::PublicPda {
@@ -84,6 +87,9 @@ impl<C: WalletSequencerClient> LezBackend<'_, C> {
                     .iter()
                     .map(|opening| public(nullifier_seed(&nullifier(&opening.secret)))),
             )
+            .chain(std::iter::once(
+                AccountIdentity::Public(self.recipient).select_program_actor_state(self.program),
+            ))
             .chain(self.public_payer())
             .collect()
     }
@@ -142,25 +148,6 @@ impl<C: WalletSequencerClient> LezBackend<'_, C> {
         self.wallet.sync_to_latest_block().await?;
         Ok(landed)
     }
-
-    /// Redeems `points` of the participant's to `recipient`, a public account of this wallet, which
-    /// signs to receive them.
-    pub async fn redeem(&mut self, recipient: AccountId, points: u64) -> Result<()> {
-        let mentions = std::iter::once(self.participant())
-            .chain(std::iter::once(
-                AccountIdentity::Public(recipient).select_program_actor_state(self.program),
-            ))
-            .chain(self.public_payer())
-            .collect();
-        let landed = self
-            .send(mentions, Message::Redeem { recipient, points })
-            .await?;
-        ensure!(
-            landed,
-            "the program refused the redemption: check the participant has {points} points left"
-        );
-        Ok(())
-    }
 }
 
 impl<C: WalletSequencerClient> ClaimBackend for LezBackend<'_, C> {
@@ -172,6 +159,13 @@ impl<C: WalletSequencerClient> ClaimBackend for LezBackend<'_, C> {
         Ok(account.and_then(|account| decode(account.data.actor_state(self.program))))
     }
 
+    async fn now(&mut self) -> Result<Timestamp> {
+        let since_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .context("the clock is before the Unix epoch")?;
+        u64::try_from(since_epoch.as_millis()).context("the clock is out of range")
+    }
+
     async fn submit(
         &mut self,
         period: Period,
@@ -179,6 +173,17 @@ impl<C: WalletSequencerClient> ClaimBackend for LezBackend<'_, C> {
         leaf_count: MerkleIndex,
         openings: &[Opening],
     ) -> Result<bool> {
+        let recipient_key = self
+            .wallet
+            .storage()
+            .key_chain()
+            .pub_account_initial_key(self.recipient)
+            .with_context(|| {
+                anyhow!(
+                    "recipient {} is not a public account of this wallet",
+                    self.recipient
+                )
+            })?;
         let mentions = self.claim_mentions(period, openings);
         self.send(
             mentions,
@@ -187,6 +192,9 @@ impl<C: WalletSequencerClient> ClaimBackend for LezBackend<'_, C> {
                 root,
                 leaf_count,
                 openings: openings.to_vec(),
+                recipient: self.recipient,
+                recipient_key,
+                peer_id: self.peer_id.clone(),
             },
         )
         .await
@@ -194,7 +202,7 @@ impl<C: WalletSequencerClient> ClaimBackend for LezBackend<'_, C> {
 }
 
 /// Whether `error` is the program refusing the message (a voucher already claimed, the period's
-/// root replaced, too few points to redeem), rather than a wallet or network failure.
+/// root replaced), rather than a wallet or network failure.
 const fn is_program_failure(error: &ExecutionFailureKind) -> bool {
     matches!(
         error,
@@ -207,20 +215,20 @@ const fn is_program_failure(error: &ExecutionFailureKind) -> bool {
     )
 }
 
-/// `participant`'s state, from the wallet's synced private state: its points per period and those
-/// it redeemed.
+/// `participant`'s record, from the wallet's synced private state: the peer it claims for and its
+/// points per period. `None` before its first claim.
 pub async fn participation<C: WalletSequencerClient>(
     wallet: &WalletCore<C>,
     program: AccountId,
     participant: AccountId,
-) -> Result<ParticipationState> {
+) -> Result<Option<ParticipationState>> {
     let account = wallet
         .get_account(AccountIdWithPrivacy::Private(participant))
         .await
         .with_context(|| {
             anyhow!("participant {participant} is not a private account of this wallet")
         })?;
-    Ok(decode(account.data.actor_state(program)).unwrap_or_default())
+    Ok(decode(account.data.actor_state(program)))
 }
 
 /// `participant`'s points per period, from the wallet's synced private state.
@@ -229,19 +237,23 @@ pub async fn points<C: WalletSequencerClient>(
     program: AccountId,
     participant: AccountId,
 ) -> Result<BTreeMap<Period, Points>> {
-    Ok(participation(wallet, program, participant).await?.points)
+    Ok(participation(wallet, program, participant)
+        .await?
+        .map(|state| state.points)
+        .unwrap_or_default())
 }
 
-/// The points redeemed to the public account `recipient`.
+/// The points credited to the public account `recipient`, per period.
 pub async fn public_points<C: WalletSequencerClient>(
     wallet: &WalletCore<C>,
     program: AccountId,
     recipient: AccountId,
-) -> Result<u64> {
+) -> Result<BTreeMap<Period, Points>> {
     let account = wallet
         .get_account_view(Actor::new(recipient, program))
         .await?;
     Ok(account
         .and_then(|account| decode::<PublicPoints>(account.data.actor_state(program)))
-        .map_or(0, |state| state.points))
+        .map(|state| state.points)
+        .unwrap_or_default())
 }

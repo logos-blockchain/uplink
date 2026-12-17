@@ -19,11 +19,12 @@ use ed25519_dalek::{Signer as _, SigningKey};
 use lee_core::{
     account::{AccountId, Actor, ActorState},
     program::ReceiveInput,
+    signing_key::{KeyType, SigningKeyState},
     to_frame,
 };
 use participation_core::{
-    MAX_CLAIM_VOUCHERS, MerkleIndex, Message, Nullifier, Opening, ParticipationState, PeriodState,
-    PublicPoints, VoucherCm, VoucherSecret,
+    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Message, Nullifier, Opening, ParticipationState,
+    PeerId, PeriodState, PublicPoints, VoucherCm, VoucherSecret,
     actors::{nullifier_actor, period_actor},
     encode,
     merkle::MerkleTree,
@@ -41,6 +42,10 @@ const CLAIM_SHARE_OF_BUDGET: u64 = 4;
 /// 2^20 leaves: about a million blocks in one period.
 const TREE_LEAVES: u32 = 1 << 20;
 const PERIOD: u32 = 3;
+const RECIPIENT_KEY: SigningKeyState = SigningKeyState {
+    key_type: KeyType::Schnorr,
+    key_commitment: [7; 32],
+};
 /// CPU proving time per proved cycle, measured by proving a one-voucher claim for real
 /// (`tools/prove_bench`) on an i7-1270P: 652 s for about 2.36M proved cycles. LEZ's own benchmark
 /// gives about 50 µs on an Apple M5 Pro; scale by the machine that will prove.
@@ -62,6 +67,35 @@ impl Cost {
 
 fn program_id() -> AccountId {
     AccountId::from_builtin_program(participation_methods::participation().id())
+}
+
+fn recipient() -> AccountId {
+    AccountId::for_initial_key(&RECIPIENT_KEY).unwrap()
+}
+
+/// A peer id as long as an Ed25519 libp2p one.
+fn peer() -> PeerId {
+    PeerId(vec![1; 38])
+}
+
+fn prove_claim(root: MerkleNode, leaf_count: MerkleIndex, openings: Vec<Opening>) -> Message {
+    Message::ProveClaim {
+        period: PERIOD,
+        root,
+        leaf_count,
+        openings,
+        recipient: recipient(),
+        recipient_key: RECIPIENT_KEY,
+        peer_id: peer(),
+    }
+}
+
+/// A participant's record of `periods` periods, or a recipient's points over them.
+fn recorded(periods: u32) -> ParticipationState {
+    ParticipationState {
+        peer_id: peer(),
+        points: (0..periods).map(|period| (period, 3)).collect(),
+    }
 }
 
 /// The guest's cost for one delivery; panics if it doesn't halt successfully.
@@ -149,12 +183,7 @@ fn prove_claim_cost(secrets: &[VoucherSecret], tree: &MerkleTree, count: usize) 
             }
         })
         .collect();
-    let message = Message::ProveClaim {
-        period: PERIOD,
-        root: tree.root(),
-        leaf_count: tree.leaf_count(),
-        openings,
-    };
+    let message = prove_claim(tree.root(), tree.leaf_count(), openings);
     run(&deliver(
         Actor::new(AccountId::new([4; 32]), program_id()),
         None,
@@ -173,7 +202,7 @@ fn period_claim_cycles(count: usize, root: [u8; 32]) -> u64 {
         revision: 0,
         root,
         leaf_count: TREE_LEAVES,
-        closed: false,
+        claims_close_at: 1_000,
     };
     let message = Message::Claim {
         period: PERIOD,
@@ -225,8 +254,20 @@ fn a_full_claim_fits_the_budget_with_margin() {
         &Message::Spend { period: PERIOD },
     ));
     println!("Spend: {spend} cycles each");
+    let credit = cycles(&deliver(
+        Actor::new(recipient(), program_id()),
+        Some(Actor::new(AccountId::new([4; 32]), program_id())),
+        true,
+        Vec::new(),
+        &Message::Credit {
+            period: PERIOD,
+            points: 16,
+        },
+    ));
+    println!("Credit to a fresh recipient: {credit} cycles");
     let full_public = period_claim_cycles(MAX_CLAIM_VOUCHERS, tree.root())
-        + spend * u64::try_from(MAX_CLAIM_VOUCHERS).unwrap();
+        + spend * u64::try_from(MAX_CLAIM_VOUCHERS).unwrap()
+        + credit;
     println!("public part of a full claim: {full_public} cycles");
     assert!(full_public < limit);
 }
@@ -240,6 +281,7 @@ fn a_publication_fits_the_budget() {
         revision: 0,
         root,
         leaf_count: TREE_LEAVES,
+        claims_close_at: 1_000,
     };
     let signature = SigningKey::from_bytes(&[1; 32])
         .sign(&publication_message(&publication))
@@ -248,6 +290,7 @@ fn a_publication_fits_the_budget() {
         period: PERIOD,
         root,
         leaf_count: TREE_LEAVES,
+        claims_close_at: 1_000,
         signature,
     };
     let publish = cycles(&deliver(
@@ -261,51 +304,61 @@ fn a_publication_fits_the_budget() {
     assert!(publish < CYCLE_BUDGET / CLAIM_SHARE_OF_BUDGET);
 }
 
-// A redemption sums the points of every period the participant claimed in, so its cost grows with
-// them: at the default three-minute periods, 10,000 periods is about three weeks of claiming.
+// A claim rewrites the participant's record and the recipient's points, which hold every period
+// claimed in, so its cost grows with them: at three-minute periods, 10,000 periods is about three
+// weeks of claiming; at 14-day periods, a year is 26.
 #[test]
-fn a_redemption_fits_the_budget() {
+fn a_claim_fits_the_budget_however_many_periods_are_recorded() {
     let limit = CYCLE_BUDGET / CLAIM_SHARE_OF_BUDGET;
-    let recipient = AccountId::new([7; 32]);
+    let secret = VoucherSecret([5; 32]);
+    let tree = MerkleTree::build(&[voucher_commitment(&secret).unwrap()]);
     for periods in [1_u32, 1_000, 10_000] {
-        let state = ParticipationState {
-            points: (0..periods).map(|period| (period, 3)).collect(),
-            redeemed: 1,
-        };
-        let cost = run(&deliver(
+        let message = prove_claim(
+            tree.root(),
+            tree.leaf_count(),
+            vec![Opening {
+                secret,
+                path: tree.path(0),
+            }],
+        );
+        let private = run(&deliver(
             Actor::new(AccountId::new([4; 32]), program_id()),
             None,
             true,
-            encode(&state),
-            &Message::Redeem {
-                recipient,
-                points: 2,
+            encode(&recorded(periods)),
+            &message,
+        ));
+        let credit = cycles(&deliver(
+            Actor::new(recipient(), program_id()),
+            Some(Actor::new(AccountId::new([4; 32]), program_id())),
+            true,
+            encode(&PublicPoints {
+                points: recorded(periods).points,
+            }),
+            &Message::Credit {
+                period: PERIOD,
+                points: 1,
             },
         ));
         println!(
-            "Redeem over {periods:>6} periods: {:>10} user cycles, {:>2} segments, {:>10} proved \
-             cycles, about {:>4} s to prove on the i7-1270P",
-            cost.user,
-            cost.segments,
-            cost.proved,
-            cost.prove_seconds()
+            "ProveClaim over {periods:>6} recorded periods: {:>10} user cycles, {:>2} segments, \
+             {:>10} proved cycles, about {:>4} s to prove on the i7-1270P; Credit: {credit:>8} \
+             cycles",
+            private.user,
+            private.segments,
+            private.proved,
+            private.prove_seconds()
         );
         assert!(
-            cost.user < limit,
-            "a redemption over {periods} periods takes {} cycles, over {limit}",
-            cost.user
+            private.user < limit,
+            "a claim over {periods} recorded periods takes {} cycles, over {limit}",
+            private.user
+        );
+        assert!(
+            credit < limit,
+            "a credit over {periods} periods takes {credit} cycles, over {limit}"
         );
     }
-
-    let credit = cycles(&deliver(
-        Actor::new(recipient, program_id()),
-        Some(Actor::new(AccountId::new([4; 32]), program_id())),
-        true,
-        encode(&PublicPoints { points: 5 }),
-        &Message::Credit { points: 2 },
-    ));
-    println!("Credit: {credit} cycles");
-    assert!(credit < limit);
 }
 
 // One voucher on a 20-level path, its root folded from the path itself: the guest does the same
@@ -324,15 +377,14 @@ fn one_voucher() {
             participation_core::merkle::node_hash(sibling, &root)
         };
     }
-    let message = Message::ProveClaim {
-        period: PERIOD,
+    let message = prove_claim(
         root,
-        leaf_count: TREE_LEAVES,
-        openings: vec![Opening {
+        TREE_LEAVES,
+        vec![Opening {
             secret,
             path: participation_core::MerklePath { index, siblings },
         }],
-    };
+    );
     let cost = run(&deliver(
         Actor::new(AccountId::new([4; 32]), program_id()),
         None,

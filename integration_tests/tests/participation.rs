@@ -9,13 +9,13 @@ use anyhow::{Context as _, Result};
 use lee::AccountId;
 use participation_core::{Period, voucher::voucher_commitment};
 use participation_integration_tests::{
-    Participant, TestContext, claim_into, deploy, new_account, openings, publish_period, secrets,
-    tree,
+    Participant, TestContext, claim_into, deploy, new_account, openings, peer_id,
+    publish_closing_at, publish_period, secrets, tree,
 };
-use participation_oracle::Publishing;
+use participation_oracle::{Publishing, now};
 use participation_wallet::{
     ClaimedRecord,
-    lez::{FeePayer, points},
+    lez::{FeePayer, points, public_points},
 };
 use sequencer_service_rpc::RpcClient as _;
 use tokio::test;
@@ -48,6 +48,7 @@ struct Setup {
     ctx: TestContext,
     program: AccountId,
     payer: AccountId,
+    recipient: AccountId,
 }
 
 async fn setup() -> Result<Setup> {
@@ -56,10 +57,12 @@ async fn setup() -> Result<Setup> {
         .await
         .context("the program should deploy")?;
     let payer = ctx.existing_public_accounts()[1];
+    let recipient = new_account(&mut ctx, false, None).await?;
     Ok(Setup {
         ctx,
         program,
         payer,
+        recipient,
     })
 }
 
@@ -69,6 +72,7 @@ async fn two_participants_claim_and_keep_private_points() -> Result<()> {
         mut ctx,
         program,
         payer,
+        recipient,
     } = setup().await?;
     let records = Record::new("two");
     let secrets = secrets(0, 6);
@@ -77,12 +81,13 @@ async fn two_participants_claim_and_keep_private_points() -> Result<()> {
 
     let alice = new_account(&mut ctx, true, None).await?;
     let bob = new_account(&mut ctx, true, None).await?;
+    let bob_recipient = new_account(&mut ctx, false, None).await?;
     let alice_payer = lez_funded_private(&mut ctx).await?;
     // Alice pays privately, Bob publicly.
     let alice_report = claim_into(
         &mut ctx,
         program,
-        &Participant::new(alice, Some(FeePayer::Private(alice_payer))),
+        &Participant::new(alice, recipient, Some(FeePayer::Private(alice_payer))),
         &mut records.open("alice"),
         PERIOD,
         &tree,
@@ -92,7 +97,7 @@ async fn two_participants_claim_and_keep_private_points() -> Result<()> {
     let bob_report = claim_into(
         &mut ctx,
         program,
-        &Participant::new(bob, Some(FeePayer::Public(payer))),
+        &Participant::new(bob, bob_recipient, Some(FeePayer::Public(payer))),
         &mut records.open("bob"),
         PERIOD,
         &tree,
@@ -109,6 +114,14 @@ async fn two_participants_claim_and_keep_private_points() -> Result<()> {
         points(ctx.wallet(), program, bob).await?,
         [(PERIOD, 2)].into()
     );
+    assert_eq!(
+        public_points(ctx.wallet(), program, recipient).await?,
+        [(PERIOD, 4)].into()
+    );
+    assert_eq!(
+        public_points(ctx.wallet(), program, bob_recipient).await?,
+        [(PERIOD, 2)].into()
+    );
     Ok(())
 }
 
@@ -118,6 +131,7 @@ async fn claims_span_periods_and_batches() -> Result<()> {
         mut ctx,
         program,
         payer,
+        recipient,
     } = setup().await?;
     let records = Record::new("batches");
     let first = secrets(0, 70);
@@ -131,7 +145,7 @@ async fn claims_span_periods_and_batches() -> Result<()> {
     let report = claim_into(
         &mut ctx,
         program,
-        &Participant::new(alice, Some(FeePayer::Public(payer))),
+        &Participant::new(alice, recipient, Some(FeePayer::Public(payer))),
         &mut record,
         PERIOD,
         &first_tree,
@@ -148,7 +162,7 @@ async fn claims_span_periods_and_batches() -> Result<()> {
     claim_into(
         &mut ctx,
         program,
-        &Participant::new(alice, Some(FeePayer::Public(payer))),
+        &Participant::new(alice, recipient, Some(FeePayer::Public(payer))),
         &mut record,
         PERIOD + 1,
         &second_tree,
@@ -169,6 +183,7 @@ async fn claimed_vouchers_are_skipped_or_found_by_another_wallet() -> Result<()>
         mut ctx,
         program,
         payer,
+        recipient,
     } = setup().await?;
     let records = Record::new("again");
     let secrets = secrets(0, 4);
@@ -179,7 +194,7 @@ async fn claimed_vouchers_are_skipped_or_found_by_another_wallet() -> Result<()>
     claim_into(
         &mut ctx,
         program,
-        &Participant::new(alice, Some(FeePayer::Public(payer))),
+        &Participant::new(alice, recipient, Some(FeePayer::Public(payer))),
         &mut record,
         PERIOD,
         &tree,
@@ -191,7 +206,7 @@ async fn claimed_vouchers_are_skipped_or_found_by_another_wallet() -> Result<()>
     let again = claim_into(
         &mut ctx,
         program,
-        &Participant::new(alice, Some(FeePayer::Public(payer))),
+        &Participant::new(alice, recipient, Some(FeePayer::Public(payer))),
         &mut record,
         PERIOD,
         &tree,
@@ -213,7 +228,7 @@ async fn claimed_vouchers_are_skipped_or_found_by_another_wallet() -> Result<()>
     let found = claim_into(
         &mut ctx,
         program,
-        &Participant::new(restored, Some(FeePayer::Public(payer))),
+        &Participant::new(restored, recipient, Some(FeePayer::Public(payer))),
         &mut records.open("restored"),
         PERIOD,
         &tree,
@@ -234,6 +249,7 @@ async fn a_fix_adds_a_missed_voucher_and_stales_the_old_root() -> Result<()> {
         mut ctx,
         program,
         payer,
+        recipient,
     } = setup().await?;
     let records = Record::new("fix");
     let secrets = secrets(0, 4);
@@ -244,7 +260,7 @@ async fn a_fix_adds_a_missed_voucher_and_stales_the_old_root() -> Result<()> {
     claim_into(
         &mut ctx,
         program,
-        &Participant::new(alice, Some(FeePayer::Public(payer))),
+        &Participant::new(alice, recipient, Some(FeePayer::Public(payer))),
         &mut record,
         PERIOD,
         &first,
@@ -256,7 +272,7 @@ async fn a_fix_adds_a_missed_voucher_and_stales_the_old_root() -> Result<()> {
     let stale = claim_into(
         &mut ctx,
         program,
-        &Participant::new(alice, Some(FeePayer::Public(payer))),
+        &Participant::new(alice, recipient, Some(FeePayer::Public(payer))),
         &mut record,
         PERIOD,
         &first,
@@ -267,7 +283,7 @@ async fn a_fix_adds_a_missed_voucher_and_stales_the_old_root() -> Result<()> {
     let report = claim_into(
         &mut ctx,
         program,
-        &Participant::new(alice, Some(FeePayer::Public(payer))),
+        &Participant::new(alice, recipient, Some(FeePayer::Public(payer))),
         &mut record,
         PERIOD,
         &fixed,
@@ -288,6 +304,7 @@ async fn a_voucher_in_two_periods_counts_once() -> Result<()> {
         mut ctx,
         program,
         payer,
+        recipient,
     } = setup().await?;
     let records = Record::new("twice");
     let secrets = secrets(0, 2);
@@ -300,7 +317,7 @@ async fn a_voucher_in_two_periods_counts_once() -> Result<()> {
     claim_into(
         &mut ctx,
         program,
-        &Participant::new(alice, Some(FeePayer::Public(payer))),
+        &Participant::new(alice, recipient, Some(FeePayer::Public(payer))),
         &mut record,
         PERIOD,
         &tree,
@@ -311,7 +328,7 @@ async fn a_voucher_in_two_periods_counts_once() -> Result<()> {
     let report = claim_into(
         &mut ctx,
         program,
-        &Participant::new(restored, Some(FeePayer::Public(payer))),
+        &Participant::new(restored, recipient, Some(FeePayer::Public(payer))),
         &mut records.open("restored"),
         PERIOD + 1,
         &tree,
@@ -323,11 +340,15 @@ async fn a_voucher_in_two_periods_counts_once() -> Result<()> {
 }
 
 // Every byte the chain stores, after a claim paid from a private account, holds none of the voucher
-// secrets, commitments or path nodes, nor the participant's or the payer's account id.
+// secrets, commitments or path nodes, nor the participant's or the payer's account id, nor the peer
+// id.
 #[test]
 async fn nothing_private_reaches_the_chain() -> Result<()> {
     let Setup {
-        mut ctx, program, ..
+        mut ctx,
+        program,
+        recipient,
+        ..
     } = setup().await?;
     let records = Record::new("leak");
     let secrets = secrets(0, 3);
@@ -341,7 +362,7 @@ async fn nothing_private_reaches_the_chain() -> Result<()> {
     claim_into(
         &mut ctx,
         program,
-        &Participant::new(alice, Some(FeePayer::Private(private_payer))),
+        &Participant::new(alice, recipient, Some(FeePayer::Private(private_payer))),
         &mut records.open("alice"),
         PERIOD,
         &tree,
@@ -359,6 +380,7 @@ async fn nothing_private_reaches_the_chain() -> Result<()> {
     let mut needles: Vec<(String, Vec<u8>)> = vec![
         ("participant".into(), alice.value().to_vec()),
         ("payer".into(), private_payer.value().to_vec()),
+        ("peer id".into(), peer_id().0),
     ];
     for opening in &claimed {
         needles.push(("secret".into(), opening.secret.0.to_vec()));
@@ -385,48 +407,70 @@ async fn lez_funded_private(ctx: &mut TestContext) -> Result<AccountId> {
     lez_integration_tests::funded_private_account(ctx, 10_000_000).await
 }
 
-// Period k's claims close when period k + 2 is published; the wallet stops before proving.
+// A period's claims close at its published deadline: the wallet stops before proving, and a later
+// period still claims.
 #[test]
-async fn claims_close_two_periods_later() -> Result<()> {
+async fn claims_close_at_the_published_deadline() -> Result<()> {
     let Setup {
         mut ctx,
         program,
         payer,
+        recipient,
     } = setup().await?;
     let records = Record::new("deadline");
     let secrets = secrets(0, 3);
     let tree = tree(&secrets);
-    for period in PERIOD..=PERIOD + 2 {
-        publish_period(&ctx, program, period, &tree, Publishing::First).await?;
-    }
-    let skipped = publish_period(&ctx, program, PERIOD + 4, &tree, Publishing::First).await;
+    let closes_at = now()? + 60_000;
+    publish_closing_at(&ctx, program, PERIOD, &tree, Publishing::First, closes_at).await?;
+    publish_period(&ctx, program, PERIOD + 1, &tree, Publishing::First).await?;
+    let skipped = publish_period(&ctx, program, PERIOD + 3, &tree, Publishing::First).await;
     assert!(
         format!("{:#}", skipped.unwrap_err()).contains("must be published before"),
         "publishing must not skip a period"
     );
     let alice = new_account(&mut ctx, true, None).await?;
+    let participant = Participant::new(alice, recipient, Some(FeePayer::Public(payer)));
+    let mut record = records.open("alice");
 
-    let late = claim_into(
-        &mut ctx,
-        program,
-        &Participant::new(alice, Some(FeePayer::Public(payer))),
-        &mut records.open("alice"),
-        PERIOD,
-        &tree,
-        openings(&tree, &secrets, [0]),
-    )
-    .await;
-    assert!(format!("{:#}", late.unwrap_err()).contains("claims have closed"));
     let open = claim_into(
         &mut ctx,
         program,
-        &Participant::new(alice, Some(FeePayer::Public(payer))),
-        &mut records.open("alice"),
-        PERIOD + 1,
+        &participant,
+        &mut record,
+        PERIOD,
         &tree,
         openings(&tree, &secrets, [0]),
     )
     .await?;
     assert_eq!(open.claimed, 1);
+
+    let wait = closes_at.saturating_sub(now()?);
+    tokio::time::sleep(std::time::Duration::from_millis(wait + 1_000)).await;
+    let late = claim_into(
+        &mut ctx,
+        program,
+        &participant,
+        &mut record,
+        PERIOD,
+        &tree,
+        openings(&tree, &secrets, [1]),
+    )
+    .await;
+    assert!(format!("{:#}", late.unwrap_err()).contains("claims have closed"));
+    let next = claim_into(
+        &mut ctx,
+        program,
+        &participant,
+        &mut record,
+        PERIOD + 1,
+        &tree,
+        openings(&tree, &secrets, [2]),
+    )
+    .await?;
+    assert_eq!(next.claimed, 1);
+    assert_eq!(
+        public_points(ctx.wallet(), program, recipient).await?,
+        [(PERIOD, 1), (PERIOD + 1, 1)].into()
+    );
     Ok(())
 }

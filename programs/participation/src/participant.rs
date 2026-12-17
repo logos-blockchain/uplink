@@ -1,31 +1,47 @@
-//! The participant actor: the user's private account, opening vouchers and keeping points.
+//! The participant actor: the user's private account, opening vouchers and crediting the points
+//! to a public recipient in the same transaction.
 //!
-//! It can't tell whether it runs privately: a wallet must only send it `ProveClaim` or `Redeem` in
-//! a privacy-preserving transaction rooted at a private account.
+//! It can't tell whether it runs privately: a wallet must only send it `ProveClaim` in a
+//! privacy-preserving transaction rooted at a private account, or the voucher secrets are public.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lee_core::{
     account::{AccountId, Actor},
     program::{ReceiveInput, Response, SyncMessage},
+    signing_key::SigningKeyState,
 };
 use participation_core::{
-    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Message, Opening, ParticipationState, Period,
-    Points,
+    MAX_CLAIM_VOUCHERS, MAX_PEER_ID_LEN, MerkleIndex, MerkleNode, Message, Opening,
+    ParticipationState, PeerId, Period, Points,
     actors::period_actor,
     decode, encode, merkle,
     voucher::{nullifier, voucher_commitment},
 };
 
-/// Opens each voucher against the period's root and adds a point per voucher, then sends the
-/// period actor the nullifiers alone.
-pub fn prove_claim(
-    input: &ReceiveInput,
-    period: Period,
-    root: MerkleNode,
-    leaf_count: MerkleIndex,
-    openings: &[Opening],
-) -> Response {
+/// A `ProveClaim`'s fields.
+pub struct Claim<'openings> {
+    pub period: Period,
+    pub root: MerkleNode,
+    pub leaf_count: MerkleIndex,
+    pub openings: &'openings [Opening],
+    pub recipient: AccountId,
+    pub recipient_key: SigningKeyState,
+    pub peer_id: PeerId,
+}
+
+/// Opens each voucher against the period's root and records a point per voucher, then sends the
+/// period actor the nullifiers alone and credits the points to the recipient.
+pub fn prove_claim(input: &ReceiveInput, claim: Claim<'_>) -> Response {
+    let Claim {
+        period,
+        root,
+        leaf_count,
+        openings,
+        recipient,
+        recipient_key,
+        peer_id,
+    } = claim;
     assert!(input.from.is_none(), "a claim is only called directly");
     assert!(
         input.is_authorized(),
@@ -34,6 +50,15 @@ pub fn prove_claim(
     assert!(
         (1..=MAX_CLAIM_VOUCHERS).contains(&openings.len()),
         "a claim opens 1 to {MAX_CLAIM_VOUCHERS} vouchers"
+    );
+    assert!(
+        (1..=MAX_PEER_ID_LEN).contains(&peer_id.0.len()),
+        "a peer id is 1 to {MAX_PEER_ID_LEN} bytes"
+    );
+    assert_eq!(
+        AccountId::for_initial_key(&recipient_key),
+        Some(recipient),
+        "the recipient must be the public account of its initial key"
     );
 
     let mut nullifiers = BTreeSet::new();
@@ -51,50 +76,50 @@ pub fn prove_claim(
         );
     }
 
-    let mut state: ParticipationState = decode(&input.pre_state).unwrap_or_default();
+    let mut state = match decode::<ParticipationState>(&input.pre_state) {
+        Some(state) => {
+            assert_eq!(
+                state.peer_id, peer_id,
+                "the participant claims for another peer"
+            );
+            state
+        }
+        None => ParticipationState {
+            peer_id,
+            points: BTreeMap::new(),
+        },
+    };
     let earned = Points::try_from(nullifiers.len()).expect("a claim's points fit in Points");
     let total = state.points.entry(period).or_default();
     *total = total.checked_add(earned).expect("points fit in Points");
 
     let program = input.receiver.program_account_id;
-    Response::set_state(encode(&state)).send(SyncMessage::new(
-        period_actor(program, period),
-        &Message::Claim {
-            period,
-            root,
-            leaf_count,
-            nullifiers: nullifiers.into_iter().collect(),
-        },
-    ))
-}
-
-/// Moves `points` of the participant's redeemable points to `recipient`, which must have signed.
-pub fn redeem(input: &ReceiveInput, recipient: AccountId, points: u64) -> Response {
-    assert!(input.from.is_none(), "a redemption is only called directly");
-    assert!(
-        input.is_authorized(),
-        "the participant account's owner must authorize the redemption"
-    );
-    assert!(points > 0, "a redemption moves at least one point");
-
-    let mut state: ParticipationState = decode(&input.pre_state).unwrap_or_default();
-    let redeemable = state.redeemable();
-    assert!(
-        points <= redeemable,
-        "only {redeemable} points are left to redeem"
-    );
-    state.redeemed = state
-        .redeemed
-        .checked_add(points)
-        .expect("redeemed points fit in u64");
-
-    let to = Actor::new(recipient, input.receiver.program_account_id);
+    let to = Actor::new(recipient, program);
     Response::set_state(encode(&state))
-        .send(SyncMessage::new(to, &Message::Credit { points }).with_grants([to]))
+        .send(SyncMessage::new(
+            period_actor(program, period),
+            &Message::Claim {
+                period,
+                root,
+                leaf_count,
+                nullifiers: nullifiers.into_iter().collect(),
+            },
+        ))
+        .send(
+            SyncMessage::new(
+                to,
+                &Message::Credit {
+                    period,
+                    points: earned,
+                },
+            )
+            .with_grants([to]),
+        )
 }
 
 #[cfg(test)]
 mod tests {
+    use lee_core::signing_key::KeyType;
     use participation_core::{Nullifier, VoucherSecret, merkle::MerkleTree};
 
     use super::*;
@@ -104,30 +129,51 @@ mod tests {
     };
 
     const PERIOD: Period = 3;
-    const RECIPIENT: AccountId = AccountId::new([7; 32]);
+    const KEY: SigningKeyState = SigningKeyState {
+        key_type: KeyType::Schnorr,
+        key_commitment: [7; 32],
+    };
 
     fn participant() -> Actor {
         Actor::new(AccountId::new([4; 32]), PROGRAM)
+    }
+
+    fn recipient() -> AccountId {
+        AccountId::for_initial_key(&KEY).unwrap()
+    }
+
+    fn peer() -> PeerId {
+        PeerId(vec![0, 36, 8, 1])
     }
 
     fn secrets() -> Vec<VoucherSecret> {
         (1..=5).map(secret).collect()
     }
 
-    fn prove(tree: &MerkleTree, openings: Vec<Opening>, pre_state: &[u8]) -> Response {
-        let message = Message::ProveClaim {
+    fn message(tree: &MerkleTree, openings: Vec<Opening>) -> Message {
+        Message::ProveClaim {
             period: PERIOD,
             root: tree.root(),
             leaf_count: tree.leaf_count(),
             openings,
-        };
+            recipient: recipient(),
+            recipient_key: KEY,
+            peer_id: peer(),
+        }
+    }
+
+    fn prove_message(message: Message, pre_state: &[u8]) -> Response {
         handle(
             &deliver_authorized(participant(), pre_state, &message),
             message,
         )
     }
 
-    fn points(response: &Response) -> ParticipationState {
+    fn prove(tree: &MerkleTree, openings: Vec<Opening>, pre_state: &[u8]) -> Response {
+        prove_message(message(tree, openings), pre_state)
+    }
+
+    fn recorded(response: &Response) -> ParticipationState {
         decode(
             response
                 .post_state
@@ -137,27 +183,51 @@ mod tests {
         .unwrap()
     }
 
+    fn earlier(peer_id: PeerId) -> Vec<u8> {
+        encode(&ParticipationState {
+            peer_id,
+            points: [(PERIOD - 1, 7)].into(),
+        })
+    }
+
     #[test]
-    fn a_claim_adds_a_point_per_voucher_and_sends_only_nullifiers() {
+    fn a_claim_records_its_points_sends_only_nullifiers_and_credits_the_recipient() {
         let secrets = secrets();
         let tree = tree(&secrets);
         let response = prove(&tree, openings(&tree, &secrets, &[0, 3, 4]), &[]);
 
-        assert_eq!(points(&response).points, [(PERIOD, 3)].into());
-        let [sent] = response.sync_messages.as_slice() else {
-            panic!("one message to the period actor")
+        assert_eq!(
+            recorded(&response),
+            ParticipationState {
+                peer_id: peer(),
+                points: [(PERIOD, 3)].into(),
+            }
+        );
+        let [claim, credit] = response.sync_messages.as_slice() else {
+            panic!("a message to the period actor, then one to the recipient")
         };
-        assert_eq!(sent.to, period_actor(PROGRAM, PERIOD));
+        assert_eq!(claim.to, period_actor(PROGRAM, PERIOD));
         let mut expected: Vec<Nullifier> =
             [0, 3, 4].iter().map(|&i| nullifier(&secrets[i])).collect();
         expected.sort();
         assert_eq!(
-            borsh::from_slice::<Message>(&sent.message).unwrap(),
+            borsh::from_slice::<Message>(&claim.message).unwrap(),
             Message::Claim {
                 period: PERIOD,
                 root: tree.root(),
                 leaf_count: tree.leaf_count(),
                 nullifiers: expected,
+            }
+        );
+        let to = Actor::new(recipient(), PROGRAM);
+        assert_eq!(credit.to, to);
+        assert_eq!(credit.grants, [to].into());
+        assert!(credit.pda_seeds.is_empty());
+        assert_eq!(
+            borsh::from_slice::<Message>(&credit.message).unwrap(),
+            Message::Credit {
+                period: PERIOD,
+                points: 3,
             }
         );
     }
@@ -166,14 +236,100 @@ mod tests {
     fn claims_in_different_periods_keep_separate_totals() {
         let secrets = secrets();
         let tree = tree(&secrets);
-        let before = ParticipationState {
-            points: [(PERIOD - 1, 7)].into(),
-            redeemed: 0,
-        };
-        let response = prove(&tree, openings(&tree, &secrets, &[1]), &encode(&before));
+        let response = prove(&tree, openings(&tree, &secrets, &[1]), &earlier(peer()));
         assert_eq!(
-            points(&response).points,
+            recorded(&response).points,
             [(PERIOD - 1, 7), (PERIOD, 1)].into()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the participant claims for another peer")]
+    fn a_claim_for_another_peer_fails() {
+        let secrets = secrets();
+        let tree = tree(&secrets);
+        let _response = prove(
+            &tree,
+            openings(&tree, &secrets, &[1]),
+            &earlier(PeerId(vec![9])),
+        );
+    }
+
+    fn with_peer(peer_id: PeerId) -> Response {
+        let secrets = secrets();
+        let tree = tree(&secrets);
+        let Message::ProveClaim {
+            period,
+            root,
+            leaf_count,
+            openings,
+            recipient,
+            recipient_key,
+            ..
+        } = message(&tree, openings(&tree, &secrets, &[0]))
+        else {
+            unreachable!()
+        };
+        prove_message(
+            Message::ProveClaim {
+                period,
+                root,
+                leaf_count,
+                openings,
+                recipient,
+                recipient_key,
+                peer_id,
+            },
+            &[],
+        )
+    }
+
+    #[test]
+    fn a_peer_id_of_the_longest_length_is_recorded() {
+        let longest = PeerId(vec![1; MAX_PEER_ID_LEN]);
+        assert_eq!(recorded(&with_peer(longest.clone())).peer_id, longest);
+    }
+
+    #[test]
+    #[should_panic(expected = "a peer id is 1 to 64 bytes")]
+    fn an_empty_peer_id_fails() {
+        let _response = with_peer(PeerId(Vec::new()));
+    }
+
+    #[test]
+    #[should_panic(expected = "a peer id is 1 to 64 bytes")]
+    fn an_overlong_peer_id_fails() {
+        let _response = with_peer(PeerId(vec![1; MAX_PEER_ID_LEN + 1]));
+    }
+
+    #[test]
+    #[should_panic(expected = "the recipient must be the public account of its initial key")]
+    fn a_recipient_other_than_its_keys_account_fails() {
+        let secrets = secrets();
+        let tree = tree(&secrets);
+        let Message::ProveClaim {
+            period,
+            root,
+            leaf_count,
+            openings,
+            recipient_key,
+            peer_id,
+            ..
+        } = message(&tree, openings(&tree, &secrets, &[0]))
+        else {
+            unreachable!()
+        };
+        let _response = prove_message(
+            Message::ProveClaim {
+                period,
+                root,
+                leaf_count,
+                openings,
+                recipient: AccountId::new([7; 32]),
+                recipient_key,
+                peer_id,
+            },
+            &[],
         );
     }
 
@@ -228,8 +384,8 @@ mod tests {
         let secrets = secrets();
         let tree = tree(&secrets);
         let full = ParticipationState {
+            peer_id: peer(),
             points: [(PERIOD, Points::MAX)].into(),
-            redeemed: 0,
         };
         let _response = prove(&tree, openings(&tree, &secrets, &[0]), &encode(&full));
     }
@@ -239,12 +395,7 @@ mod tests {
     fn an_unauthorized_claim_fails() {
         let secrets = secrets();
         let tree = tree(&secrets);
-        let message = Message::ProveClaim {
-            period: PERIOD,
-            root: tree.root(),
-            leaf_count: tree.leaf_count(),
-            openings: openings(&tree, &secrets, &[0]),
-        };
+        let message = message(&tree, openings(&tree, &secrets, &[0]));
         let _response = handle(&deliver(participant(), None, &[], &message), message);
     }
 
@@ -253,101 +404,8 @@ mod tests {
     fn a_relayed_claim_fails() {
         let secrets = secrets();
         let tree = tree(&secrets);
-        let message = Message::ProveClaim {
-            period: PERIOD,
-            root: tree.root(),
-            leaf_count: tree.leaf_count(),
-            openings: openings(&tree, &secrets, &[0]),
-        };
+        let message = message(&tree, openings(&tree, &secrets, &[0]));
         let mut input = deliver_authorized(participant(), &[], &message);
-        input.from = Some(participant());
-        let _response = handle(&input, message);
-    }
-
-    fn earned(redeemed: u64) -> Vec<u8> {
-        encode(&ParticipationState {
-            points: [(PERIOD - 1, 3), (PERIOD, 4)].into(),
-            redeemed,
-        })
-    }
-
-    fn redeem(points: u64, pre_state: &[u8]) -> Response {
-        let message = Message::Redeem {
-            recipient: RECIPIENT,
-            points,
-        };
-        handle(
-            &deliver_authorized(participant(), pre_state, &message),
-            message,
-        )
-    }
-
-    #[test]
-    fn a_redemption_records_the_points_and_credits_the_recipient() {
-        let response = redeem(5, &earned(1));
-
-        assert_eq!(
-            points(&response),
-            ParticipationState {
-                points: [(PERIOD - 1, 3), (PERIOD, 4)].into(),
-                redeemed: 6,
-            }
-        );
-        let [sent] = response.sync_messages.as_slice() else {
-            panic!("one message to the recipient")
-        };
-        let to = Actor::new(RECIPIENT, PROGRAM);
-        assert_eq!(sent.to, to);
-        assert_eq!(sent.grants, [to].into());
-        assert!(sent.pda_seeds.is_empty());
-        assert_eq!(
-            borsh::from_slice::<Message>(&sent.message).unwrap(),
-            Message::Credit { points: 5 }
-        );
-    }
-
-    #[test]
-    fn every_point_left_can_be_redeemed() {
-        let response = redeem(7, &earned(0));
-        assert_eq!(points(&response).redeemable(), 0);
-    }
-
-    #[test]
-    #[should_panic(expected = "only 6 points are left to redeem")]
-    fn redeeming_more_than_is_left_fails() {
-        let _response = redeem(7, &earned(1));
-    }
-
-    #[test]
-    #[should_panic(expected = "only 0 points are left to redeem")]
-    fn a_participant_without_points_cannot_redeem() {
-        let _response = redeem(1, &[]);
-    }
-
-    #[test]
-    #[should_panic(expected = "a redemption moves at least one point")]
-    fn redeeming_nothing_fails() {
-        let _response = redeem(0, &earned(0));
-    }
-
-    #[test]
-    #[should_panic(expected = "the participant account's owner must authorize the redemption")]
-    fn an_unauthorized_redemption_fails() {
-        let message = Message::Redeem {
-            recipient: RECIPIENT,
-            points: 1,
-        };
-        let _response = handle(&deliver(participant(), None, &earned(0), &message), message);
-    }
-
-    #[test]
-    #[should_panic(expected = "a redemption is only called directly")]
-    fn a_relayed_redemption_fails() {
-        let message = Message::Redeem {
-            recipient: RECIPIENT,
-            points: 1,
-        };
-        let mut input = deliver_authorized(participant(), &earned(0), &message);
         input.from = Some(participant());
         let _response = handle(&input, message);
     }

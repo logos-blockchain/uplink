@@ -15,14 +15,15 @@ use std::{
 
 use anyhow::{Context as _, Result, bail, ensure};
 use participation_core::{
-    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Nullifier, Opening, Period, PeriodState, merkle,
+    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Nullifier, Opening, Period, PeriodState,
+    Timestamp, merkle,
     voucher::{nullifier, voucher_commitment},
 };
 
 pub mod lez;
 pub mod vouchers;
 
-/// A claim's period closed: its claims are over, and what it had not claimed is lost. A claim
+/// A claim's period closed: its deadline passed, and what it had not claimed is lost. A claim
 /// returns it for a period found closed before or between its batches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeriodClosed(pub Period);
@@ -84,6 +85,9 @@ impl ClaimedRecord {
 pub trait ClaimBackend {
     /// The period's current published state.
     async fn period_state(&mut self, period: Period) -> Result<Option<PeriodState>>;
+
+    /// The time now, to hold against a period's deadline.
+    async fn now(&mut self) -> Result<Timestamp>;
 
     /// Proves and submits one batch, waiting for it to land; `false` if it failed, locally or as a
     /// charged revert.
@@ -190,7 +194,7 @@ async fn ensure_current(
     let Some(state) = backend.period_state(period).await? else {
         bail!("period {period} is not published");
     };
-    if state.closed {
+    if backend.now().await? >= state.claims_close_at {
         return Err(PeriodClosed(period).into());
     }
     ensure!(
@@ -207,13 +211,16 @@ mod tests {
 
     use super::*;
 
-    /// A chain stand-in: the vouchers already spent, the period's state, and every batch it saw.
+    const CLOSE_AT: Timestamp = 1_000;
+
+    /// A chain stand-in: the vouchers already spent, the period's state, the time, and every batch
+    /// it saw.
     struct Fake {
         spent: BTreeSet<Nullifier>,
         state: Option<PeriodState>,
+        now: Timestamp,
         submitted: Vec<usize>,
-        /// Closes the period once this many batches have landed, as the next-but-one period's
-        /// publication would.
+        /// Moves the time to the period's deadline once this many batches have landed.
         close_after: Option<usize>,
         landed: usize,
     }
@@ -221,6 +228,10 @@ mod tests {
     impl ClaimBackend for Fake {
         async fn period_state(&mut self, _period: Period) -> Result<Option<PeriodState>> {
             Ok(self.state.clone())
+        }
+
+        async fn now(&mut self) -> Result<Timestamp> {
+            Ok(self.now)
         }
 
         async fn submit(
@@ -238,16 +249,14 @@ mod tests {
             let current = self
                 .state
                 .as_ref()
-                .is_some_and(|state| state.root == root && !state.closed);
+                .is_some_and(|state| state.root == root && self.now < state.claims_close_at);
             if !current || nullifiers.iter().any(|nf| self.spent.contains(nf)) {
                 return Ok(false);
             }
             self.spent.extend(nullifiers);
             self.landed = self.landed.saturating_add(1);
-            if self.close_after == Some(self.landed)
-                && let Some(state) = self.state.as_mut()
-            {
-                state.closed = true;
+            if self.close_after == Some(self.landed) {
+                self.now = CLOSE_AT;
             }
             Ok(true)
         }
@@ -284,6 +293,10 @@ mod tests {
                 }));
             }
             self.inner.period_state(period).await
+        }
+
+        async fn now(&mut self) -> Result<Timestamp> {
+            self.inner.now().await
         }
 
         async fn submit(
@@ -340,8 +353,9 @@ mod tests {
                 revision: 0,
                 root: tree.root(),
                 leaf_count: tree.leaf_count(),
-                closed: false,
+                claims_close_at: CLOSE_AT,
             }),
+            now: CLOSE_AT - 1,
             submitted: Vec::new(),
             close_after: None,
             landed: 0,
@@ -449,13 +463,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_closed_period_stops_the_claim_and_records_nothing() {
+    async fn a_period_past_its_deadline_stops_the_claim_and_records_nothing() {
         let mut setup = setup(4, "closed");
         let mut fake = fake(&setup.tree);
-        fake.state = Some(PeriodState {
-            closed: true,
-            ..fake.state.clone().unwrap()
-        });
+        fake.now = CLOSE_AT;
         let error = run(&mut fake, &mut setup).await.unwrap_err();
         assert_eq!(error.downcast_ref(), Some(&PeriodClosed(3)), "{error}");
         assert!(fake.submitted.is_empty());
@@ -471,8 +482,8 @@ mod tests {
 
         let error = run(&mut fake, &mut setup).await.unwrap_err();
         assert_eq!(error.downcast_ref(), Some(&PeriodClosed(3)), "{error}");
-        // The first batch landed and is recorded; the second failed on the closed period and was
-        // not halved, nor taken for vouchers claimed elsewhere.
+        // The first batch landed and is recorded; the second failed past the deadline and was not
+        // halved, nor taken for vouchers claimed elsewhere.
         assert_eq!(fake.submitted, vec![MAX_CLAIM_VOUCHERS, 4]);
         let (landed, refused) = setup.openings.split_at(MAX_CLAIM_VOUCHERS);
         assert!(

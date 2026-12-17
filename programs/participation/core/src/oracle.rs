@@ -3,9 +3,9 @@
 use borsh::BorshSerialize;
 use lee_core::account::AccountId;
 
-use crate::{MerkleIndex, MerkleNode, Period, Revision, Signature, encode};
+use crate::{MerkleIndex, MerkleNode, Period, Revision, Signature, Timestamp, encode};
 
-const PUBLICATION_DOMAIN: &[u8] = b"Participation/Publication/v1\0";
+const PUBLICATION_DOMAIN: &[u8] = b"Participation/Publication/v2\0";
 
 /// The oracle's Ed25519 public key: for now the key of the development seed `[1; 32]`.
 pub const ORACLE_PUBLIC_KEY: [u8; 32] = [
@@ -20,6 +20,7 @@ pub struct Publication {
     pub revision: Revision,
     pub root: MerkleNode,
     pub leaf_count: MerkleIndex,
+    pub claims_close_at: Timestamp,
 }
 
 /// `PUBLICATION_DOMAIN ‖ borsh(publication)`: what the oracle signs.
@@ -54,6 +55,7 @@ mod tests {
             revision: 1,
             root: [7; 32],
             leaf_count: 10,
+            claims_close_at: 11,
         }
     }
 
@@ -78,6 +80,7 @@ mod tests {
             &[1],
             &[7; 32],
             &10_u32.to_le_bytes(),
+            &11_u64.to_le_bytes(),
         ]
         .concat();
         assert_eq!(publication_message(&publication()), expected);
@@ -108,6 +111,10 @@ mod tests {
             },
             Publication {
                 leaf_count: 11,
+                ..publication()
+            },
+            Publication {
+                claims_close_at: 12,
                 ..publication()
             },
         ];
