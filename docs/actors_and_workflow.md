@@ -554,7 +554,7 @@ wallet ─ ProveClaim ─▶ │ participant: verify k openings, k distinct nfs,
                                      nullifier(nf_i): from own program, empty → Spent{period}
 ```
 
-Any failure reverts the whole transaction, the participant's points included. If a voucher was already claimed (after a restore from seed, or from another device), the batch fails: usually while the wallet builds it, since proving runs the public part against the state it read, and as a charged revert only if the voucher was claimed between that read and inclusion. The wallet then splits the batch in halves and resubmits them, down to the single voucher that fails, which it records as claimed.
+Any failure reverts the whole transaction, the participant's points included. If a voucher was already claimed (after a restore from seed, or from another device), the batch fails: usually while the wallet builds it, since proving runs the public part against the state it read, and as a charged revert only if the voucher was claimed between that read and inclusion. The wallet then splits the batch in halves and resubmits them, down to the single voucher that fails. Neither failure says why, and a prover that can't run the program fails every batch the same way, so the wallet reads that voucher's nullifier actor: it records the voucher as claimed only if the actor holds it spent, and otherwise stops the claim with the failure, recording nothing.
 
 Public: the period, the root, the k nullifiers (and so k). Private: the participant's account, its points, the secrets, commitments and paths.
 
