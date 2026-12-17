@@ -10,17 +10,19 @@ An actor is `(account, program)`, and its state is the program's slot in that ac
 | --- | --- | --- | --- | --- | --- |
 | Period | PDA of `period` | public | `PeriodState` | `Publish` (root call, signed by the oracle key); `Claim` (from participant) | `Spend` → nullifier |
 | Nullifier | PDA of `nf` | public | `Spent` | `Spend` (from period) | nothing |
-| Participant | user's private account | private | `ParticipationState` | `ProveClaim`, `Redeem` (root calls) | `Claim` → period; `Credit` → recipient |
-| Recipient | any public account the user chooses | public | `PublicPoints` | `Credit` (from participant, with the recipient's grant) | nothing |
+| Participant | user's private account | private | `ParticipationState` | `ProveClaim` (root call) | `Claim` → period; `Credit` → recipient |
+| Recipient | a key-derived public account the user chooses | public | `PublicPoints` | `Credit` (from participant, with the recipient's grant) | nothing |
 
 ```
- Publish                                  Claim                            Spend
- (root call, oracle-signed) ──▶ period ◀────────── participant     period ─────────▶ nullifier
-                               (PDA)     (root call, private)                (one per nf, PDA)
+ Publish
+ (root call, oracle-signed) ──▶ period
 
- Redeem                                   Credit
- (root call, private) ──▶ participant ──────────────────▶ recipient
-                                       (recipient signed)  (public account)
+ ProveClaim                               Claim                            Spend
+ (root call, private) ──▶ participant ──────────────▶ period ─────────────────────▶ nullifier
+                               │                      (PDA)                   (one per nf, PDA)
+                               │ Credit
+                               └────────────────────▶ recipient
+                              (recipient signed)      (public account)
 ```
 
 There is no oracle actor. The oracle is a hardcoded public key, `ORACLE_PUBLIC_KEY`, and the period actor checks its signature on each publication.
@@ -30,10 +32,9 @@ There is no oracle actor. The oracle is a hardcoded public key, `ORACLE_PUBLIC_K
 1. **Blocks are produced.** Each block a node produces carries a voucher commitment. The node's wallet keeps the voucher's secret.
 2. **The oracle publishes the period.** Once the period is over, the oracle builds a Merkle tree of the period's commitments, signs its root, and anyone submits `Publish` to the period actor. The oracle shares each commitment's Merkle path with wallets.
 3. **(Unexpected) The oracle fixes the period.** Another signed `Publish` replaces the root, for example to add missed vouchers. Fixes shouldn't happen in normal operation, but aren't limited.
-4. **The user claims.** The wallet sends `ProveClaim` (secrets and paths) to the user's private participant actor. Inside the proof, the participant checks each voucher is in the tree, adds one point per voucher to its own state, and sends `Claim` (nullifiers only) to the period actor.
-5. **The vouchers are spent.** The period actor checks the root is current and sends `Spend` to one nullifier actor per voucher. A voucher already claimed fails here, and the whole claim reverts.
-6. **Points accumulate privately**, per period, in the participant's state. Only the nullifiers and the period are public.
-7. **The user redeems.** The wallet sends `Redeem` (a recipient and an amount) to the participant, and the recipient, a public account of the user's choosing, signs the transaction. The participant checks the amount against its points left, adds it to its redeemed count, and sends `Credit` to the recipient's actor, which adds it to the recipient's public balance. Only the recipient and the amount are public.
+4. **The user claims.** The wallet sends `ProveClaim` (secrets and paths, a recipient and its key, and the node's peer id) to the user's private participant actor, and the recipient, a public account of the user's choosing, signs the transaction. Inside the proof, the participant checks each voucher is in the tree, records one point per voucher and the peer id in its own state, sends `Claim` (nullifiers only) to the period actor, and sends `Credit` (the period and the points) to the recipient's actor.
+5. **The vouchers are spent.** The period actor checks the root is current, bounds the transaction by the period's deadline, and sends `Spend` to one nullifier actor per voucher. A voucher already claimed fails here, and the whole claim reverts.
+6. **The recipient is credited.** It adds the points to its public total for the period. The participant's state keeps its own record, per period, which the holder of its viewing key can read.
 
 Section *Workflows* below gives each step in detail.
 
@@ -47,6 +48,8 @@ pub type Points = u32;
 pub type Signature = [u8; 64];
 pub type MerkleIndex = u32;
 pub type MerkleNode = [u8; 32];
+/// Milliseconds since the Unix epoch, as block timestamps are.
+pub type Timestamp = lee_core::Timestamp;
 
 #[derive(BorshSerialize, BorshDeserialize, Clone, Copy, PartialEq, Eq)]
 pub struct VoucherSecret(pub [u8; 32]);
@@ -54,6 +57,9 @@ pub struct VoucherSecret(pub [u8; 32]);
 pub struct VoucherCm(pub [u8; 32]);
 #[derive(BorshSerialize, BorshDeserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Nullifier(pub [u8; 32]);
+/// A Bedrock node's libp2p peer id, as the user declares it.
+#[derive(BorshSerialize, BorshDeserialize, Clone, PartialEq, Eq)]
+pub struct PeerId(pub Vec<u8>);
 
 pub struct MerklePath { pub index: MerkleIndex, pub siblings: Vec<MerkleNode> }
 pub struct Opening { pub secret: VoucherSecret, pub path: MerklePath }
@@ -61,21 +67,19 @@ pub struct Opening { pub secret: VoucherSecret, pub path: MerklePath }
 #[derive(BorshSerialize, BorshDeserialize)]
 pub enum Message {
     // anyone → period, signed by the oracle key
-    Publish { period: Period, root: MerkleNode, leaf_count: MerkleIndex, signature: Signature },
-    // wallet → participant (private)
-    ProveClaim { period: Period, root: MerkleNode, leaf_count: MerkleIndex, openings: Vec<Opening> },
+    Publish { period: Period, root: MerkleNode, leaf_count: MerkleIndex, claims_close_at: Timestamp,
+              signature: Signature },
+    // wallet → participant (private); `recipient` is the public account of `recipient_key`, and signs
+    ProveClaim { period: Period, root: MerkleNode, leaf_count: MerkleIndex, openings: Vec<Opening>,
+                 recipient: AccountId, recipient_key: SigningKeyState, peer_id: PeerId },
     // participant → period (crosses to public)
     Claim { period: Period, root: MerkleNode, leaf_count: MerkleIndex, nullifiers: Vec<Nullifier> },
     // period → nullifier
     Spend { period: Period },
     // period → its predecessor, on a first publication: refused unless the predecessor is published
     ConfirmPublished { period: Period },
-    // period → the period its first publication closes
-    Close { period: Period },
-    // wallet → participant (private)
-    Redeem { recipient: AccountId, points: u64 },
     // participant → recipient (crosses to public), carrying the recipient's grant
-    Credit { points: u64 },
+    Credit { period: Period, points: Points },
 }
 ```
 
@@ -84,12 +88,11 @@ pub enum Message {
 ```rust
 pub const ORACLE_PUBLIC_KEY: [u8; 32] = [/* fixed Ed25519 key */];
 pub const MAX_CLAIM_VOUCHERS: usize = 16;
-/// Period k's vouchers can be claimed during k + 1 and k + 2: until k + 2 is published.
-pub const CLAIM_PERIODS: Period = 3;
+pub const MAX_PEER_ID_LEN: usize = 64;
 /// The only period published without its predecessor.
 pub const FIRST_PERIOD: Period = 0;
 
-const PUBLICATION_DOMAIN: &[u8] = b"Participation/Publication/v1\0";
+const PUBLICATION_DOMAIN: &[u8] = b"Participation/Publication/v2\0";
 
 const PERIOD_DOMAIN: &[u8] = b"Participation/Period/v1\0";
 const NULLIFIER_SEED_DOMAIN: &[u8] = b"Participation/Nullifier/v1\0";
@@ -126,8 +129,6 @@ pub fn nullifier(secret: &VoucherSecret) -> Nullifier {
 
 /// The period before `period`; `None` for `FIRST_PERIOD`.
 pub fn predecessor(period: Period) -> Option<Period>;
-/// The period `period`'s first publication closes: `period - (CLAIM_PERIODS - 1)`, if any.
-pub fn closed_by(period: Period) -> Option<Period>;
 ```
 
 ### Poseidon2
@@ -142,7 +143,8 @@ pub type Revision = u8;
 
 #[derive(BorshSerialize)]
 pub struct Publication { pub program: AccountId, pub period: Period, pub revision: Revision,
-                         pub root: MerkleNode, pub leaf_count: MerkleIndex }
+                         pub root: MerkleNode, pub leaf_count: MerkleIndex,
+                         pub claims_close_at: Timestamp }
 
 /// PUBLICATION_DOMAIN ‖ borsh(publication); what the oracle signs.
 pub fn publication_message(publication: &Publication) -> Vec<u8>;
@@ -155,7 +157,7 @@ pub fn verify_publication(publication: &Publication, signature: &Signature) -> b
 }
 ```
 
-The signature covers the program (so it works on one deployment only) and the revision (taken by the period actor from its state, so an old `Publish` can't be resent to roll back a fix). Ed25519 `verify_strict`, as in Uplink.
+The signature covers the program (so it works on one deployment only), the revision (taken by the period actor from its state, so an old `Publish` can't be resent to roll back a fix) and the claim deadline. Ed25519 `verify_strict`, as in Uplink.
 
 ### Merkle tree
 
@@ -190,21 +192,17 @@ impl MerkleTree {
 
 ```rust
 #[derive(BorshSerialize, BorshDeserialize)]
-pub struct PeriodState { pub period: Period, pub revision: Revision, pub root: MerkleNode, pub leaf_count: MerkleIndex, pub closed: bool }
+pub struct PeriodState { pub period: Period, pub revision: Revision, pub root: MerkleNode, pub leaf_count: MerkleIndex,
+                         pub claims_close_at: Timestamp }
 
 #[derive(BorshSerialize, BorshDeserialize)]
 pub struct Spent { pub period: Period }
 
-#[derive(BorshSerialize, BorshDeserialize, Default)]
-pub struct ParticipationState { pub points: BTreeMap<Period, Points>, pub redeemed: u64 }
-
-impl ParticipationState {
-    /// Points earned and not yet redeemed.
-    pub fn redeemable(&self) -> u64;
-}
+#[derive(BorshSerialize, BorshDeserialize)]
+pub struct ParticipationState { pub peer_id: PeerId, pub points: BTreeMap<Period, Points> }
 
 #[derive(BorshSerialize, BorshDeserialize, Default)]
-pub struct PublicPoints { pub points: u64 }
+pub struct PublicPoints { pub points: BTreeMap<Period, Points> }
 
 /// Decodes a state slot; `None` when empty. Panics on trailing bytes.
 pub fn decode<T: BorshDeserialize>(state: &[u8]) -> Option<T>;
@@ -220,14 +218,16 @@ lee_core::actor_entrypoint!(handle);
 
 pub fn handle(input: &ReceiveInput, message: Message) -> Response {
     match message {
-        Message::Publish { period, root, leaf_count, signature } => period::publish(input, period, root, leaf_count, &signature),
+        Message::Publish { period, root, leaf_count, claims_close_at, signature } =>
+            period::publish(input, period, root, leaf_count, claims_close_at, &signature),
+        Message::ProveClaim { period, root, leaf_count, openings, recipient, recipient_key, peer_id } =>
+            participant::prove_claim(input, participant::Claim {
+                period, root, leaf_count, openings: &openings, recipient, recipient_key, peer_id,
+            }),
         Message::Claim { period, root, leaf_count, nullifiers } => period::claim(input, period, root, leaf_count, nullifiers),
         Message::Spend { period } => nullifier::spend(input, period),
         Message::ConfirmPublished { period } => period::confirm_published(input, period),
-        Message::Close { period } => period::close(input, period),
-        Message::ProveClaim { period, root, leaf_count, openings } => participant::prove_claim(input, period, root, leaf_count, &openings),
-        Message::Redeem { recipient, points } => participant::redeem(input, recipient, points),
-        Message::Credit { points } => recipient::credit(input, points),
+        Message::Credit { period, points } => recipient::credit(input, period, points),
     }
 }
 ```
@@ -236,23 +236,21 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
 
 **Identity:** `period_actor(program, period)`, a public PDA of the program.
 
-**State:** `PeriodState { period, revision, root, leaf_count, closed }`; empty until published.
+**State:** `PeriodState { period, revision, root, leaf_count, claims_close_at }`; empty until published.
 
-**Lifecycle:** empty → revision 0 (published) → revision 1, 2, … (fixes, unexpected) → closed. Every publication is the same `Publish` message; the state decides the revision. The 256th fix fails (`u8` overflow) rather than wrapping to 0, which would make the first signature valid again.
+**Lifecycle:** empty → revision 0 (published) → revision 1, 2, … (fixes, unexpected). Every publication is the same `Publish` message; the state decides the revision. The 256th fix fails (`u8` overflow) rather than wrapping to 0, which would make the first signature valid again.
 
-**Order and deadline.** Periods are published in order, after they end, starting at `FIRST_PERIOD` (0). Period n's first publication sends two messages, each reached with the PDA's seed and each declared in the oracle's transaction:
-- `ConfirmPublished` to period n − 1, which refuses unless it is published: so periods can't be published out of order.
-- `Close` to period n − (`CLAIM_PERIODS` − 1) = n − 2, which sets `closed`.
+**Order.** Periods are published in order, after they end, starting at `FIRST_PERIOD` (0). Period n's first publication sends `ConfirmPublished` to period n − 1, reached with the PDA's seed and declared in the oracle's transaction, which refuses unless it is published. Fixes message no other period.
 
-A closed period refuses `Claim` and fixes. So period k's vouchers can be claimed during k + 1 and k + 2: from k's publication until k + 2's. Fixes message no other period.
+**Deadline.** Each publication carries `claims_close_at`, signed by the oracle. `claim` returns the validity window `..claims_close_at`, and windows intersect across a transaction, so a claim, the recipient's credit included, lands only in a block whose timestamp is before the deadline. A first publication must itself land before the deadline it sets. A fix must land before the current deadline, and may move it later but not earlier: claims already open stay open as long as they were promised.
 
 ```rust
 // period.rs
 use lee_core::program::{ReceiveInput, Response, SyncMessage};
 use participation_core::{
-    MerkleIndex, MerkleNode, Message, Nullifier, Period, PeriodState, Signature,
+    MerkleIndex, MerkleNode, Message, Nullifier, Period, PeriodState, Signature, Timestamp,
     actors::{nullifier_actor, nullifier_seed, period_actor, period_seed},
-    closed_by, decode, encode,
+    decode, encode,
     oracle::{Publication, verify_publication},
     predecessor,
 };
@@ -266,39 +264,33 @@ fn assert_receiver(input: &ReceiveInput, period: Period) {
     );
 }
 
-/// A message to another period's actor, reached with its seed.
-fn to_period(
-    program: lee_core::account::AccountId,
-    period: Period,
-    message: &Message,
-) -> SyncMessage {
-    SyncMessage::new(period_actor(program, period), message).with_pda_seeds([period_seed(period)])
-}
-
 /// Stores the period's first root, or replaces it: the revision follows from the state, and the
 /// oracle's signature must be for it. A first publication requires its predecessor's, so periods
-/// are published in order, and closes the claims of the period `CLAIM_PERIODS` - 1 back. A closed
-/// period can't be fixed.
+/// are published in order. A fix may move the deadline later, never earlier, and must land before
+/// the deadline it replaces.
 pub fn publish(
     input: &ReceiveInput,
     period: Period,
     root: MerkleNode,
     leaf_count: MerkleIndex,
+    claims_close_at: Timestamp,
     signature: &Signature,
 ) -> Response {
     assert_receiver(input, period);
     assert!(leaf_count > 0, "a period has at least one voucher");
 
-    let revision = decode::<PeriodState>(&input.pre_state).map_or(0, |state| {
-        assert!(
-            !state.closed,
-            "period {period} is closed: its claims are over"
-        );
-        state
-            .revision
-            .checked_add(1)
-            .unwrap_or_else(|| panic!("period {period} has no revisions left"))
-    });
+    let (revision, open_until) =
+        decode::<PeriodState>(&input.pre_state).map_or((0, claims_close_at), |state| {
+            assert!(
+                claims_close_at >= state.claims_close_at,
+                "a fix can't bring period {period}'s deadline forward"
+            );
+            let revision = state
+                .revision
+                .checked_add(1)
+                .unwrap_or_else(|| panic!("period {period} has no revisions left"));
+            (revision, state.claims_close_at)
+        });
 
     let publication = Publication {
         program: input.receiver.program_account_id,
@@ -306,6 +298,7 @@ pub fn publish(
         revision,
         root,
         leaf_count,
+        claims_close_at,
     };
     assert!(
         verify_publication(&publication, signature),
@@ -317,24 +310,20 @@ pub fn publish(
         revision,
         root,
         leaf_count,
-        closed: false,
-    }));
-    if revision == 0 {
+        claims_close_at,
+    }))
+    .timestamp_window(..open_until);
+    if revision == 0
+        && let Some(previous) = predecessor(period)
+    {
         let program = input.receiver.program_account_id;
-        if let Some(previous) = predecessor(period) {
-            response = response.send(to_period(
-                program,
-                previous,
+        response = response.send(
+            SyncMessage::new(
+                period_actor(program, previous),
                 &Message::ConfirmPublished { period: previous },
-            ));
-        }
-        if let Some(closed) = closed_by(period) {
-            response = response.send(to_period(
-                program,
-                closed,
-                &Message::Close { period: closed },
-            ));
-        }
+            )
+            .with_pda_seeds([period_seed(previous)]),
+        );
     }
     response
 }
@@ -353,23 +342,9 @@ pub fn confirm_published(input: &ReceiveInput, period: Period) -> Response {
     Response::keep_state()
 }
 
-/// Closes this period's claims: a later period's first publication sends it.
-pub fn close(input: &ReceiveInput, period: Period) -> Response {
-    assert_receiver(input, period);
-    assert!(
-        input.from_own_program(),
-        "only a period actor closes a period"
-    );
-    let state: PeriodState =
-        decode(&input.pre_state).unwrap_or_else(|| panic!("period {period} is not published"));
-    Response::set_state(encode(&PeriodState {
-        closed: true,
-        ..state
-    }))
-}
-
 /// Accepts a claim from the program's participant: checks the root is current, then spends each
-/// nullifier, reaching its new PDA with its seed.
+/// nullifier, reaching its new PDA with its seed. The whole transaction is bounded by the period's
+/// deadline, the recipient's credit included.
 pub fn claim(
     input: &ReceiveInput,
     period: Period,
@@ -384,7 +359,6 @@ pub fn claim(
     );
     let state: PeriodState =
         decode(&input.pre_state).unwrap_or_else(|| panic!("period {period} is not published"));
-    assert!(!state.closed, "period {period}'s claims have closed");
     assert_eq!(
         (root, leaf_count),
         (state.root, state.leaf_count),
@@ -392,14 +366,15 @@ pub fn claim(
     );
 
     let program = input.receiver.program_account_id;
-    nullifiers
-        .into_iter()
-        .fold(Response::keep_state(), |response, nf| {
+    nullifiers.into_iter().fold(
+        Response::keep_state().timestamp_window(..state.claims_close_at),
+        |response, nf| {
             response.send(
                 SyncMessage::new(nullifier_actor(program, &nf), &Message::Spend { period })
                     .with_pda_seeds([nullifier_seed(&nf)]),
             )
-        })
+        },
+    )
 }
 ```
 
@@ -435,32 +410,50 @@ It doesn't use `write_once`: that accepts a second write of identical data, whic
 
 **Identity:** `(private account, program)`, the user's private account under this program. Any private account the user owns; a user may use one or several.
 
-**State:** `ParticipationState { points: BTreeMap<Period, Points>, redeemed: u64 }`; empty until the first claim.
+**State:** `ParticipationState { peer_id, points: BTreeMap<Period, Points> }`; empty until the first claim. The first claim sets the peer id, and every later claim must name the same one.
 
-**Why it's private:** it receives the voucher secrets and Merkle paths. Run privately, they stay in the proof, and only the `Claim` it sends crosses to the public side. A redemption likewise shows only the `Credit` it sends.
+**Why it's private:** it receives the voucher secrets and Merkle paths. Run privately, they stay in the proof, and only the `Claim` and `Credit` it sends cross to the public side. Its state records the peer id and the points per period for whoever holds its viewing key, such as the program's operator when the user shares it. The peer id is the user's word: nothing ties it to the vouchers.
 
 ```rust
 // participant.rs
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use lee_core::program::{ReceiveInput, Response, SyncMessage};
+use lee_core::{
+    account::{AccountId, Actor},
+    program::{ReceiveInput, Response, SyncMessage},
+    signing_key::SigningKeyState,
+};
 use participation_core::{
-    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Message, Opening, ParticipationState, Period,
-    Points,
+    MAX_CLAIM_VOUCHERS, MAX_PEER_ID_LEN, MerkleIndex, MerkleNode, Message, Opening,
+    ParticipationState, PeerId, Period, Points,
     actors::period_actor,
     decode, encode, merkle,
     voucher::{nullifier, voucher_commitment},
 };
 
-/// Opens each voucher against the period's root and adds a point per voucher, then sends the
-/// period actor the nullifiers alone.
-pub fn prove_claim(
-    input: &ReceiveInput,
-    period: Period,
-    root: MerkleNode,
-    leaf_count: MerkleIndex,
-    openings: &[Opening],
-) -> Response {
+/// A `ProveClaim`'s fields.
+pub struct Claim<'openings> {
+    pub period: Period,
+    pub root: MerkleNode,
+    pub leaf_count: MerkleIndex,
+    pub openings: &'openings [Opening],
+    pub recipient: AccountId,
+    pub recipient_key: SigningKeyState,
+    pub peer_id: PeerId,
+}
+
+/// Opens each voucher against the period's root and records a point per voucher, then sends the
+/// period actor the nullifiers alone and credits the points to the recipient.
+pub fn prove_claim(input: &ReceiveInput, claim: Claim<'_>) -> Response {
+    let Claim {
+        period,
+        root,
+        leaf_count,
+        openings,
+        recipient,
+        recipient_key,
+        peer_id,
+    } = claim;
     assert!(input.from.is_none(), "a claim is only called directly");
     assert!(
         input.is_authorized(),
@@ -469,6 +462,15 @@ pub fn prove_claim(
     assert!(
         (1..=MAX_CLAIM_VOUCHERS).contains(&openings.len()),
         "a claim opens 1 to {MAX_CLAIM_VOUCHERS} vouchers"
+    );
+    assert!(
+        (1..=MAX_PEER_ID_LEN).contains(&peer_id.0.len()),
+        "a peer id is 1 to {MAX_PEER_ID_LEN} bytes"
+    );
+    assert_eq!(
+        AccountId::for_initial_key(&recipient_key),
+        Some(recipient),
+        "the recipient must be the public account of its initial key"
     );
 
     let mut nullifiers = BTreeSet::new();
@@ -486,83 +488,83 @@ pub fn prove_claim(
         );
     }
 
-    let mut state: ParticipationState = decode(&input.pre_state).unwrap_or_default();
+    let mut state = match decode::<ParticipationState>(&input.pre_state) {
+        Some(state) => {
+            assert_eq!(
+                state.peer_id, peer_id,
+                "the participant claims for another peer"
+            );
+            state
+        }
+        None => ParticipationState {
+            peer_id,
+            points: BTreeMap::new(),
+        },
+    };
     let earned = Points::try_from(nullifiers.len()).expect("a claim's points fit in Points");
     let total = state.points.entry(period).or_default();
     *total = total.checked_add(earned).expect("points fit in Points");
 
     let program = input.receiver.program_account_id;
-    Response::set_state(encode(&state)).send(SyncMessage::new(
-        period_actor(program, period),
-        &Message::Claim {
-            period,
-            root,
-            leaf_count,
-            nullifiers: nullifiers.into_iter().collect(),
-        },
-    ))
-}
-```
-
-```rust
-/// Moves `points` of the participant's redeemable points to `recipient`, which must have signed.
-pub fn redeem(input: &ReceiveInput, recipient: AccountId, points: u64) -> Response {
-    assert!(input.from.is_none(), "a redemption is only called directly");
-    assert!(
-        input.is_authorized(),
-        "the participant account's owner must authorize the redemption"
-    );
-    assert!(points > 0, "a redemption moves at least one point");
-
-    let mut state: ParticipationState = decode(&input.pre_state).unwrap_or_default();
-    let redeemable = state.redeemable();
-    assert!(
-        points <= redeemable,
-        "only {redeemable} points are left to redeem"
-    );
-    state.redeemed = state
-        .redeemed
-        .checked_add(points)
-        .expect("redeemed points fit in u64");
-
-    let to = Actor::new(recipient, input.receiver.program_account_id);
+    let to = Actor::new(recipient, program);
     Response::set_state(encode(&state))
-        .send(SyncMessage::new(to, &Message::Credit { points }).with_grants([to]))
+        .send(SyncMessage::new(
+            period_actor(program, period),
+            &Message::Claim {
+                period,
+                root,
+                leaf_count,
+                nullifiers: nullifiers.into_iter().collect(),
+            },
+        ))
+        .send(
+            SyncMessage::new(
+                to,
+                &Message::Credit {
+                    period,
+                    points: earned,
+                },
+            )
+            .with_grants([to]),
+        )
 }
 ```
 
-The participant can attach the grant over `Actor(recipient, program)` only if it holds it, and it holds it only if the recipient signed the transaction: a private root receives the grants of the transaction's public signers. Otherwise the runtime refuses the message (`UnheldGrant`) and the redemption fails.
+The recipient must be the public account derived from its own initial key (`AccountId::for_initial_key`), so it is never one of the program's PDAs or a private account. The participant can attach the grant over `Actor(recipient, program)` only if it holds it, and it holds it only if the recipient signed the transaction: a private root receives the grants of the transaction's public signers. Otherwise the runtime refuses the message (`UnheldGrant`) and the claim fails.
 
-The handlers can't tell whether they are running privately. If a wallet sent `ProveClaim` to a public account's actor, the secrets would be published; a public `Redeem` would show which participant redeemed. The wallet must only ever send them as privacy-preserving transactions rooted at a private account.
+The handlers can't tell whether they are running privately. If a wallet sent `ProveClaim` to a public account's actor, or as a public transaction, the secrets would be published, and anyone who saw it before inclusion could copy the openings into a claim crediting a recipient of their own. The wallet must only ever send it as a privacy-preserving transaction rooted at a private account.
 
 ## Recipient actor
 
-**Identity:** `(public account, program)`, any public account the user names as a redemption's recipient: a fresh one per redemption, or one reused across them. It need not exist on chain beforehand: its signature admits it, and creates it.
+**Identity:** `(public account, program)`, the public account of a key the user holds, named as a claim's recipient: a fresh one per claim, or one reused across claims and periods. It need not exist on chain beforehand: its signature admits it, and creates it.
 
-**State:** `PublicPoints { points: u64 }`; empty until the first credit.
+**State:** `PublicPoints { points: BTreeMap<Period, Points> }`; empty until the first credit.
 
 ```rust
 // recipient.rs
-/// Adds redeemed points to the recipient, which must have authorized them.
-pub fn credit(input: &ReceiveInput, points: u64) -> Response {
+use lee_core::program::{ReceiveInput, Response};
+use participation_core::{Period, Points, PublicPoints, decode, encode};
+
+/// Adds a claim's points to the recipient's for `period`; the recipient must have authorized them.
+pub fn credit(input: &ReceiveInput, period: Period, points: Points) -> Response {
     assert!(
         input.from_own_program(),
-        "only a participant credits redeemed points"
+        "only a participant credits claimed points"
     );
     assert!(
         input.is_authorized(),
         "the recipient must authorize the points it receives"
     );
     let mut state: PublicPoints = decode(&input.pre_state).unwrap_or_default();
-    state.points = state
-        .points
+    let total = state.points.entry(period).or_default();
+    *total = total
         .checked_add(points)
-        .expect("public points fit in u64");
+        .expect("public points fit in Points");
     Response::set_state(encode(&state))
 }
 ```
 
-The grant check keeps credits off every account that can't sign. The program's period and nullifier PDAs have no key, so no transaction can carry their grant, and no redemption can write into one and break it. An account whose actor holds other state, such as a public participant's, fails to decode as `PublicPoints`, and the credit fails.
+The grant check keeps credits off every account that can't sign, and the key check off the program's PDAs. An account whose actor holds other state fails to decode as `PublicPoints`, and the credit fails.
 
 ## Trust between actors
 
@@ -570,10 +572,10 @@ The grant check keeps credits off every account that can't sign. The program's p
 | --- | --- | --- |
 | Period (`Publish`) | signed by `ORACLE_PUBLIC_KEY` for the next revision | the oracle key |
 | Period (`Claim`) | from any actor of this program | only `participant::prove_claim` sends `Claim`, after verifying every opening |
-| Period (`ConfirmPublished`, `Close`) | from any actor of this program | only `period::publish` sends them, on a first publication |
+| Period (`ConfirmPublished`) | from any actor of this program | only `period::publish` sends it, on a first publication |
 | Nullifier | from any actor of this program; empty state | only `period::claim` sends `Spend`, after checking the root |
 | Participant | root call, authorized | the private account's owner |
-| Recipient (`Credit`) | from any actor of this program, carrying a grant over the recipient | only `participant::redeem` sends `Credit`, after debiting its points; the grant, only if the recipient signed |
+| Recipient (`Credit`) | from any actor of this program, carrying a grant over the recipient | only `participant::prove_claim` sends `Credit`, for the vouchers it opened, in the transaction its `Claim` bounds by the deadline; the grant, only if the recipient signed |
 
 The "only X sends Y" rules are properties of the program's code, not of the runtime. Any change that makes another handler send `Claim`, `Spend` or `Credit` breaks soundness.
 
@@ -592,49 +594,53 @@ Off-chain:
 3. Make each commitment's path, `tree.path(index)`, available to wallets. How is outside this program (probably Bedrock's node); the oracle CLI writes them to a file for tests.
 4. Read `period_actor(program, period)`; stop if it already has state.
 
-Off-chain, the oracle signs `Publication { program, period, revision: 0, root, leaf_count }`.
+Off-chain, the oracle sets the deadline, `claims_close_at = max(period end + grace, now + min_open)` (2 days and 1 day by default), and signs `Publication { program, period, revision: 0, root, leaf_count, claims_close_at }`.
 
 On-chain, one public transaction, submitted and paid for by anyone. It always carries `PublicAccountEvidence::Pda { program, seed: period_seed(period) }`: the period's account doesn't exist before its first publication, and a root call has no sending program to attach a seed. On a fix the account exists and the evidence goes unused.
 
 ```
-submitter ── Publish {period, root, leaf_count, signature} ──▶ period actor
-                                                                 publish(): empty → revision 0, oracle signature over revision 0
+submitter ── Publish {period, root, leaf_count, claims_close_at, signature} ──▶ period actor
+                                      publish(): empty → revision 0, oracle signature over revision 0,
+                                                 lands before claims_close_at
 ```
 
-Public: the period, root and leaf count.
+Public: the period, root, leaf count and deadline.
 
 ### 3. Fix a period (oracle, unexpected)
 
-The same `Publish` message, with a signature over the next revision (the current one plus one), after rebuilding the tree and its paths. The period actor reads the current revision from its state, expects the next, and stores it. From then on, claims must name the new root. Claims already proved against the old root fail and must be proved again.
+The same `Publish` message, with a signature over the next revision (the current one plus one), after rebuilding the tree and its paths. The period actor reads the current revision from its state, expects the next, and stores it. The fix must land before the current deadline, and carries a deadline no earlier than it; the oracle keeps the current one unless asked for a later one. From then on, claims must name the new root. Claims already proved against the old root fail and must be proved again.
 
 ### 4. Claim (user)
 
 Off-chain, in the wallet:
 The wallet is given, for each voucher, its Merkle path, plus the root and leaf count they were built for.
 
-1. Read the period actor: `PeriodState { root, leaf_count, .. }`. Check that it matches the root and leaf count given; if not, stop and ask for paths under the current root.
+1. Read the period actor: `PeriodState { root, leaf_count, claims_close_at, .. }`. Check that it matches the root and leaf count given; if not, stop and ask for paths under the current root. If the clock is at or past the deadline, stop: the claim can't land.
 2. For each voucher secret the user holds for this period: compute `cm` and `nf`, and check `cm`'s path against the root; if any fails, stop before proving anything. Drop repeated vouchers, and skip those the wallet's local record shows claimed. The wallet never asks the network about a nullifier: that would show the node which nullifiers this client holds just before claiming them.
 3. Split the remaining openings into batches of at most `MAX_CLAIM_VOUCHERS`.
-4. For each batch, one privacy-preserving transaction rooted at the participant actor, presented blinded with a fresh factor (presented canonically, its account id would appear in the public `Claim`), each waiting for the previous one (every claim replaces the participant's private commitment). The transaction declares the participant as a private signer for the participation program; the period actor and each of the batch's nullifier actors as public non-signing accounts; and the fee payer. Declaring is required for every public actor the transaction touches; the nullifier actors, being new, must also be admitted, which the period actor's seeds do.
+4. For each batch, one privacy-preserving transaction rooted at the participant actor, presented blinded with a fresh factor (presented canonically, its account id would appear in the public `Claim`), each waiting for the previous one (every claim replaces the participant's private commitment). The transaction declares the participant as a private signer for the participation program; the period actor and each of the batch's nullifier actors as public non-signing accounts; the recipient's actor `(recipient, program)` as a public signer, with the recipient's initial key read from the wallet; and the fee payer. Declaring is required for every public actor the transaction touches; the nullifier actors, being new, must also be admitted, which the period actor's seeds do.
 
 On-chain, per batch:
 
 ```
                        ┌──────────────── private (inside the proof) ────────────────┐
 wallet ─ ProveClaim ─▶ │ participant: verify k openings, k distinct nfs,             │
-  {period, root,       │              points[period] += k                            │
-   leaf_count,         └───────────────────────────┬─────────────────────────────────┘
-   openings}                                       │ Claim {period, root, leaf_count, nfs}
-                                                   ▼
-                                     period: from own program, root is current
-                                                   │ Spend {period} × k
-                                                   ▼
-                                     nullifier(nf_i): from own program, empty → Spent{period}
+  {period, root,       │              recipient is its key's account, peer id,       │
+   leaf_count,         │              points[period] += k                            │
+   openings,           └──────────┬────────────────────────────────┬─────────────────┘
+   recipient,                     │ Claim {period, root,           │ Credit {period, k},
+   recipient_key,                 │        leaf_count, nfs}        │ with the recipient's grant
+   peer_id}                       ▼                                ▼
+                period: from own program, root is current,   recipient: from own program,
+                        window ..claims_close_at                        authorized,
+                          │ Spend {period} × k                          points[period] += k
+                          ▼
+                nullifier(nf_i): from own program, empty → Spent{period}
 ```
 
 Any failure reverts the whole transaction, the participant's points included. If a voucher was already claimed (after a restore from seed, or from another device), the batch fails: usually while the wallet builds it, since proving runs the public part against the state it read, and as a charged revert only if the voucher was claimed between that read and inclusion. The wallet then splits the batch in halves and resubmits them, down to the single voucher that fails, which it records as claimed.
 
-Public: the period, the root, the k nullifiers (and so k). Private: the participant's account, its points, the secrets, commitments and paths.
+Public: the period, the root, the k nullifiers (and so k), the recipient and its points per period. Private: the participant's account, its peer id and points, the secrets, commitments and paths. Paying the fee from a private account keeps it so; a public payer is linked to the claim, and the recipient paying its own fee shows nothing new. Claims to the same recipient can be linked to each other through it: choosing fresh recipients and timing is the user's.
 
 ### 5. Attempts that fail
 
@@ -649,39 +655,17 @@ Public: the period, the root, the k nullifiers (and so k). Private: the particip
 | Publish or correct without the oracle key | period | signature doesn't verify |
 | Resend an earlier signed publication, or use one on another deployment | period | the signature covers the revision and the program |
 | A 256th fix | period | the revision would overflow |
-| Claim period k once period k + 2 is published | period | the period is closed |
-| Fix a closed period | period | the period is closed |
+| Claim in a block at or past the period's deadline | runtime | outside the claim's validity window |
+| Fix a period at or past its deadline, or bring its deadline forward | runtime / period | outside the window; the deadline is earlier than the current one |
 | Publish period n before period n − 1 | period n − 1 | `ConfirmPublished`: not published |
-| Redeem more points than earned and not yet redeemed | participant | `redeemable()` is too small |
-| Redeem to an account that didn't sign, or to one of the program's PDAs | runtime | the participant doesn't hold the recipient's grant |
+| Credit a recipient that didn't sign | runtime | the participant doesn't hold the recipient's grant |
+| Credit a private account or one of the program's PDAs | participant | the recipient isn't the public account of the key named |
+| Claim into a participant under another peer id | participant | the peer id differs from the one recorded |
 | Send `Credit` directly | recipient | not from the program's own actor |
 
 ### 6. Read points (user)
 
-The wallet syncs the participant's private account and decodes `ParticipationState`: points per period, those redeemed, and so those left. No network call is needed beyond the sync. A recipient's balance is its public actor state.
-
-### 7. Redeem (user)
-
-Off-chain, in the wallet:
-1. Pick the recipient, a public account whose key the wallet holds: a new one (`create_new_account_public`) or one used before.
-2. Check the amount against the participant's points left.
-
-On-chain, one privacy-preserving transaction rooted at the participant actor, presented blinded with a fresh factor. It declares the participant as a private signer for the participation program, the recipient's actor `(recipient, program)` as a public signer, and the fee payer. The recipient signs it.
-
-```
-                       ┌──────────── private (inside the proof) ────────────┐
-wallet ── Redeem ────▶ │ participant: points ≤ redeemable(),                 │
-  {recipient, points}  │              redeemed += points                     │
-                       └─────────────────────┬───────────────────────────────┘
-                                             │ Credit {points}, with the recipient's grant
-                                             ▼
-                               recipient: from own program, authorized,
-                                          balance += points
-```
-
-Any failure reverts the whole transaction. Each redemption spends the participant's current private commitment and creates the next, so replaying one fails like any double spend of a private account.
-
-Public: the recipient, the amount, and the recipient's balance. Private: the participant's account, its points, what it redeemed before. Paying the fee from a private account keeps it so; a public payer is linked to the redemption, and the recipient paying its own fee shows nothing new. Redemptions to the same recipient can be linked to each other through it, and an amount can be matched against the claims' public nullifier counts: choosing fresh recipients, amounts and timing is the user's.
+The wallet syncs the participant's private account and decodes `ParticipationState`: the peer id and points per period. No network call is needed beyond the sync. A recipient's points per period are its public actor state.
 
 ## Points to check in review
 

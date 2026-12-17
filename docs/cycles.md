@@ -6,36 +6,37 @@ User cycles of the built guest, run directly in the RISC Zero executor as LEE ru
 
 | `ProveClaim` | User cycles | Segments | Proved cycles |
 | --- | ---: | ---: | ---: |
-| 1 voucher | 144,900 | 1 | 262,144 |
-| 4 vouchers | 535,766 | 1 | 1,048,576 |
-| 8 vouchers | 1,055,690 | 2 | 1,310,720 |
-| 16 vouchers (`MAX_CLAIM_VOUCHERS`) | 2,099,952 | 3 | 2,359,296 |
+| 1 voucher | 150,409 | 1 | 262,144 |
+| 4 vouchers | 540,966 | 1 | 1,048,576 |
+| 8 vouchers | 1,061,015 | 2 | 1,310,720 |
+| 16 vouchers (`MAX_CLAIM_VOUCHERS`) | 2,105,093 | 3 | 2,359,296 |
 
-A voucher costs about 130k cycles: its opening (one Poseidon2 permutation, about 100k), its 20-level Merkle path and leaf (21 SHA-256 compressions), its nullifier, and decoding. The opening runs Bedrock's Poseidon2 with its constants built at compile time and its multiplications through RISC Zero's `modmul_256` (124 cycles each, against 1,491 for `ark-ff`'s); additions stay in software (about 120 cycles).
+A voucher costs about 130k cycles: its opening (one Poseidon2 permutation, about 100k), its 20-level Merkle path and leaf (21 SHA-256 compressions), its nullifier, and decoding. A claim also checks the recipient against its key and records the peer id, about 5k cycles. The opening runs Bedrock's Poseidon2 with its constants built at compile time and its multiplications through RISC Zero's `modmul_256` (124 cycles each, against 1,491 for `ark-ff`'s); additions stay in software (about 120 cycles).
 
 The public part of a claim, which the sequencer runs and nothing proves:
 
 | Delivery | Cycles |
 | --- | ---: |
-| Period `Claim`, 1 nullifier | 19,092 |
-| Period `Claim`, 16 nullifiers | 100,324 |
-| `Spend`, each | 9,380 |
-| Public part of a 16-voucher claim | 250,404 |
-| `Publish` (Ed25519 verification, and on a first publication two messages to earlier periods) | 942,507 |
+| Period `Claim`, 1 nullifier | 19,068 |
+| Period `Claim`, 16 nullifiers | 101,990 |
+| `Spend`, each | 9,496 |
+| `Credit` to a fresh recipient | 12,686 |
+| Public part of a 16-voucher claim | 266,612 |
+| `Publish` (Ed25519 verification, and on a first publication a message to its predecessor) | 948,390 |
 
-## Redemptions
+## Records that grow
 
-A redemption opens no vouchers, but it decodes the participant's state and sums its points over every period it claimed in, so its cost grows with those periods:
+A claim decodes and rewrites the participant's state, and its `Credit` the recipient's, each holding every period claimed in, so their cost grows with those periods. For a one-voucher claim (on a one-leaf tree), into a participant and a recipient that each already hold N periods:
 
-| `Redeem` | User cycles | Segments | Proved cycles |
-| --- | ---: | ---: | ---: |
-| 1 period | 13,901 | 1 | 65,536 |
-| 1,000 periods | 239,634 | 1 | 524,288 |
-| 10,000 periods | 2,370,624 | 4 | 3,211,264 |
+| Periods recorded | `ProveClaim`: user cycles | Segments | Proved cycles | `Credit` |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 122,454 | 1 | 262,144 | 13,182 |
+| 1,000 | 318,780 | 1 | 524,288 | 215,442 |
+| 10,000 | 2,187,283 | 3 | 3,145,728 | 2,137,945 |
 
-At the default three-minute periods, 10,000 periods is about three weeks of claiming. A claim decodes and rewrites the same state, so it carries the same growth on top of its vouchers. The recipient's `Credit`, the public part, takes 12,500 cycles.
+At 14-day periods, a year is 26 periods; at the three-minute test periods, 10,000 is about three weeks of claiming.
 
-The tests require a full claim's private and public parts, a redemption over 10,000 periods, and a publication, each to fit in a quarter of LEE's default 32M-cycle budget.
+The tests require a full claim's private and public parts, a claim and credit over 10,000 recorded periods, and a publication, each to fit in a quarter of LEE's default 32M-cycle budget.
 
 ## Real proving
 
