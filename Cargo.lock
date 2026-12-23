@@ -8962,6 +8962,7 @@ dependencies = [
  "ark-bn254",
  "ark-ff",
  "borsh",
+ "clock_core",
  "hex",
  "lee",
  "logos-blockchain-core 0.4.2",

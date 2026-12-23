@@ -8,7 +8,7 @@ node-0, and the participation oracle, all in Docker. Each node's operator acts t
 |---|---|---|
 | `node-0` … `node-3` | Logos blockchain nodes: the published node image (`ghcr.io/logos-blockchain/logos-blockchain-node:0.4.2`, logosctl running the catalog's `blockchain_module` 0.4.2) | 18080 … 18083 (HTTP API) |
 | `sequencer` | LEZ v0.4.1 sequencer, built from source; creates the LEZ channel on node-0 | 3040 |
-| `oracle` | `participation-oracle run`, publishing each period's vouchers once node-0 finalizes it | |
+| `oracle` | `participation-oracle run`, publishing each period from node-0's finalized vouchers once its LEZ blocks are past | |
 
 ## Chain parameters
 

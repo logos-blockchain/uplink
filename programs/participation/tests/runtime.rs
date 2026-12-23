@@ -132,9 +132,14 @@ impl Claim<'_> {
 
     /// Proves and settles the claim, declaring every nullifier; whether it landed.
     fn submit(&self, state: &mut V03State) -> bool {
+        self.submit_at(state, 1)
+    }
+
+    /// `submit`, in block `block`.
+    fn submit_at(&self, state: &mut V03State, block: Height) -> bool {
         self.prove(state, self.indices.len()).is_ok_and(|tx| {
             state
-                .transition_from_privacy_preserving_transaction(&tx, 1, 0)
+                .transition_from_privacy_preserving_transaction(&tx, block, 0)
                 .is_ok()
         })
     }
@@ -263,17 +268,6 @@ fn publish_tx_with(
     )
 }
 
-/// Anyone's close of `period`.
-fn close_tx(period: Period) -> PublicTransaction {
-    period_tx(period, &[], [period], &Message::Close { period })
-}
-
-fn close(state: &mut V03State, period: Period) -> Result<(), LeeError> {
-    state
-        .transition_from_public_transaction(&close_tx(period), 1, 0)
-        .map(|_| ())
-}
-
 fn period_state(state: &V03State, period: Period) -> Option<PeriodState> {
     let actor = period_actor(program_id(), period);
     decode(
@@ -317,7 +311,6 @@ fn a_first_publication_needs_the_period_evidence() {
             revision: 0,
             published: published([1; 32], 10),
             published_at: Some(START),
-            closed: false,
         })
     );
 }
@@ -693,8 +686,10 @@ fn a_publication_without_the_clock_fails() {
     assert_eq!(period_state(&state, 0), None);
 }
 
-fn claim_one(
+/// Claims `index` of `tree` into a fresh participant `n`, in block `block`.
+fn claim_at(
     state: &mut V03State,
+    block: Height,
     n: u8,
     period: Period,
     tree: &MerkleTree,
@@ -708,38 +703,42 @@ fn claim_one(
         secrets,
         indices: index,
     }
-    .submit(state)
+    .submit_at(state, block)
 }
 
+// A period's claims and fixes land only in blocks before its deadline: the clock at publication
+// and the window.
 #[test]
-fn a_period_closes_once_the_clock_reaches_its_deadline() {
+fn claims_and_fixes_land_only_before_the_deadline() {
     let mut state = state();
     let secrets: Vec<_> = (1..=4).map(secret).collect();
     let tree = tree(&secrets);
+    let deadline = START + WINDOW;
     publish(&mut state, 0, 0, &tree);
-    assert!(claim_one(&mut state, 1, 0, &tree, &secrets, &[0]));
+    assert_eq!(period_state(&state, 0).unwrap().closes_at(), Some(deadline));
 
-    set_clock(&mut state, START + WINDOW - 1);
-    assert!(close(&mut state, 0).is_err());
-    assert!(!period_state(&state, 0).unwrap().closed);
-    assert!(claim_one(&mut state, 2, 0, &tree, &secrets, &[1]));
-
-    set_clock(&mut state, START + WINDOW);
-    close(&mut state, 0).unwrap();
-    assert!(period_state(&state, 0).unwrap().closed);
-    assert!(!claim_one(&mut state, 3, 0, &tree, &secrets, &[2]));
-    assert_eq!(spent(&state, &nullifier(&secrets[2])), None);
+    assert!(claim_at(
+        &mut state,
+        deadline - 1,
+        1,
+        0,
+        &tree,
+        &secrets,
+        &[0]
+    ));
+    assert!(!claim_at(&mut state, deadline, 2, 0, &tree, &secrets, &[1]));
+    assert_eq!(spent(&state, &nullifier(&secrets[1])), None);
     assert!(
         state
-            .transition_from_public_transaction(&publish_tx(0, 1, [9; 32], 4, true), 4, 0)
+            .transition_from_public_transaction(&publish_tx(0, 1, [9; 32], 4, true), deadline, 0)
             .is_err()
     );
-    assert!(close(&mut state, 0).is_err());
+    assert_eq!(period_state(&state, 0).unwrap().revision, 0);
 }
 
-// A claim proved while its period was open, but included after the period closed, reverts whole.
+// A claim proved before the deadline, but included at or after it, reverts whole.
 #[test]
-fn a_claim_proved_before_the_close_but_included_after_reverts() {
+fn a_claim_proved_before_the_deadline_but_included_after_reverts() {
     let mut state = state();
     let secrets: Vec<_> = (1..=4).map(secret).collect();
     let tree = tree(&secrets);
@@ -753,12 +752,10 @@ fn a_claim_proved_before_the_close_but_included_after_reverts() {
     };
     let tx = claim.prove(&state, 2).unwrap();
 
-    set_clock(&mut state, START + WINDOW);
-    close(&mut state, 0).unwrap();
     let commitments = state.commitment_root();
     assert!(
         state
-            .transition_from_privacy_preserving_transaction(&tx, 3, 0)
+            .transition_from_privacy_preserving_transaction(&tx, START + WINDOW, 0)
             .is_err()
     );
     for nf in claim.nullifiers() {
@@ -768,7 +765,7 @@ fn a_claim_proved_before_the_close_but_included_after_reverts() {
 }
 
 // Each period's window starts at its own publication, however late: a backlog published together
-// stays open together, and closing one leaves the next open.
+// stays open together.
 #[test]
 fn a_late_period_keeps_its_whole_window() {
     let mut state = state();
@@ -780,20 +777,38 @@ fn a_late_period_keeps_its_whole_window() {
     publish(&mut state, 1, 0, &tree);
     set_clock(&mut state, late + 1);
     publish(&mut state, 2, 0, &tree);
-    close(&mut state, 0).unwrap();
 
-    set_clock(&mut state, late + WINDOW - 1);
-    assert!(close(&mut state, 1).is_err());
-    assert!(claim_one(&mut state, 1, 1, &tree, &secrets, &[0]));
-
-    set_clock(&mut state, late + WINDOW);
-    close(&mut state, 1).unwrap();
-    assert!(close(&mut state, 2).is_err());
-    assert!(!period_state(&state, 2).unwrap().closed);
-    assert!(claim_one(&mut state, 2, 2, &tree, &secrets, &[1]));
+    assert!(!claim_at(&mut state, late, 1, 0, &tree, &secrets, &[0]));
+    assert!(claim_at(
+        &mut state,
+        late + WINDOW - 1,
+        2,
+        1,
+        &tree,
+        &secrets,
+        &[0]
+    ));
+    assert!(!claim_at(
+        &mut state,
+        late + WINDOW,
+        3,
+        1,
+        &tree,
+        &secrets,
+        &[1]
+    ));
+    assert!(claim_at(
+        &mut state,
+        late + WINDOW,
+        4,
+        2,
+        &tree,
+        &secrets,
+        &[1]
+    ));
 }
 
-// A fix restarts the period's window from the clock at the fix.
+// A fix lands before the deadline, and restarts the window from the clock at the fix.
 #[test]
 fn a_fix_restarts_the_window() {
     let mut state = state();
@@ -801,20 +816,47 @@ fn a_fix_restarts_the_window() {
     let first = tree(&secrets[..3]);
     let fixed = tree(&secrets);
     publish(&mut state, 0, 0, &first);
-    set_clock(&mut state, START + WINDOW - 1);
-    publish(&mut state, 0, 1, &fixed);
+    let fixed_at = START + WINDOW - 1;
+    set_clock(&mut state, fixed_at);
+    state
+        .transition_from_public_transaction(
+            &publish_tx(0, 1, fixed.root(), fixed.leaf_count(), true),
+            fixed_at,
+            0,
+        )
+        .unwrap();
     assert_eq!(
         period_state(&state, 0).unwrap().published_at,
-        Some(START + WINDOW - 1)
+        Some(fixed_at)
     );
 
-    set_clock(&mut state, START + WINDOW);
-    assert!(close(&mut state, 0).is_err());
-    assert!(claim_one(&mut state, 1, 0, &fixed, &secrets, &[3]));
-
-    set_clock(&mut state, START + 2 * WINDOW - 1);
-    close(&mut state, 0).unwrap();
-    assert!(period_state(&state, 0).unwrap().closed);
+    assert!(claim_at(
+        &mut state,
+        START + WINDOW,
+        1,
+        0,
+        &fixed,
+        &secrets,
+        &[3]
+    ));
+    assert!(claim_at(
+        &mut state,
+        fixed_at + WINDOW - 1,
+        2,
+        0,
+        &fixed,
+        &secrets,
+        &[2]
+    ));
+    assert!(!claim_at(
+        &mut state,
+        fixed_at + WINDOW,
+        3,
+        0,
+        &fixed,
+        &secrets,
+        &[1]
+    ));
 }
 
 #[test]
@@ -826,5 +868,5 @@ fn an_empty_period_publishes_and_the_next_follows_it() {
     let secrets: Vec<_> = (1..=2).map(secret).collect();
     let tree = tree(&secrets);
     publish(&mut state, 1, 0, &tree);
-    assert!(claim_one(&mut state, 1, 1, &tree, &secrets, &[0]));
+    assert!(claim_at(&mut state, 1, 1, 1, &tree, &secrets, &[0]));
 }

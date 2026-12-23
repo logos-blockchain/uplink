@@ -1,6 +1,8 @@
 //! The period actor: a public PDA per period, holding its published root.
 //!
-//! A publication and a close each read the LEZ clock: the actor asks it, and acts on its reply.
+//! A publication reads the LEZ clock to start its claim window: the actor asks it, and its reply
+//! sets the publication block. Claims and fixes return a block validity window ending at the
+//! deadline, so the sequencer includes them only before it.
 
 use clock_core::{Reply, clock_actor};
 use lee_core::program::{ReceiveInput, Response, SyncMessage};
@@ -25,6 +27,13 @@ fn published_state(input: &ReceiveInput, period: Period) -> PeriodState {
     decode(&input.pre_state).unwrap_or_else(|| panic!("period {period} is not published"))
 }
 
+/// The first block that takes no more claims or fixes of a published period.
+fn deadline(state: &PeriodState) -> u64 {
+    state
+        .closes_at()
+        .unwrap_or_else(|| panic!("period {} has no deadline", state.period))
+}
+
 fn read_clock(response: Response) -> Response {
     response.send_sync(
         clock_actor(),
@@ -35,7 +44,7 @@ fn read_clock(response: Response) -> Response {
 /// Stores the period's first root, or replaces it: the revision follows from the state, and the
 /// oracle's signature must be for it. Either way the clock's reply starts the claim window, so a
 /// fix restarts it. A first publication requires its predecessor's, so periods are published in
-/// order. A closed period can't be fixed.
+/// order. A fix lands only before the current deadline.
 pub fn publish(
     input: &ReceiveInput,
     period: Period,
@@ -48,11 +57,8 @@ pub fn publish(
         "claims stay open for at least a block"
     );
 
-    let revision = decode::<PeriodState>(&input.pre_state).map_or(0, |state| {
-        assert!(
-            !state.closed,
-            "period {period} is closed: its claims are over"
-        );
+    let current = decode::<PeriodState>(&input.pre_state);
+    let revision = current.as_ref().map_or(0, |state| {
         state
             .revision
             .checked_add(1)
@@ -75,19 +81,19 @@ pub fn publish(
         revision,
         published,
         published_at: None,
-        closed: false,
     }));
-    if revision == 0
-        && let Some(previous) = predecessor(period)
-    {
-        response = response.send(
+    response = match (&current, predecessor(period)) {
+        // A fix lands only before the current deadline.
+        (Some(state), _) => response.block_window(..deadline(state)),
+        (None, Some(previous)) => response.send(
             SyncMessage::new(
                 period_actor(input.receiver.program_account_id, previous),
                 &Message::ConfirmPublished { period: previous },
             )
             .with_pda_seeds([period_seed(previous)]),
-        );
-    }
+        ),
+        (None, None) => response,
+    };
     read_clock(response)
 }
 
@@ -105,47 +111,27 @@ pub fn confirm_published(input: &ReceiveInput, period: Period) -> Response {
     Response::keep_state()
 }
 
-/// Asks the clock whether this period's deadline has passed: anyone can send it.
-pub fn close(input: &ReceiveInput, period: Period) -> Response {
-    assert_receiver(input, period);
-    let state = published_state(input, period);
-    assert!(!state.closed, "period {period} is already closed");
-    read_clock(Response::keep_state())
-}
-
-/// The clock's reply: starts the claim window of a revision just published, or else closes the
-/// period if its deadline has passed.
+/// The clock's reply to a publication: starts the claim window of the revision just published.
 pub fn clock_reply(input: &ReceiveInput, reply: Reply) -> Response {
     let Reply::BlockId(now) = reply else {
         panic!("a period reads only the clock's block ID");
     };
     let state: PeriodState = decode(&input.pre_state).expect("the clock answers a period actor");
-    let period = state.period;
-    assert_receiver(input, period);
-    if state.published_at.is_none() {
-        let opened = PeriodState {
-            published_at: Some(now),
-            ..state
-        };
-        assert!(opened.closes_at().is_some(), "the deadline is out of range");
-        return Response::set_state(encode(&opened));
-    }
-    assert!(!state.closed, "period {period} is already closed");
-    let closes_at = state
-        .closes_at()
-        .expect("a published period has a deadline");
+    assert_receiver(input, state.period);
     assert!(
-        now >= closes_at,
-        "period {period} closes at block {closes_at}, not {now}"
+        state.published_at.is_none(),
+        "the clock answers only a publication"
     );
-    Response::set_state(encode(&PeriodState {
-        closed: true,
+    let opened = PeriodState {
+        published_at: Some(now),
         ..state
-    }))
+    };
+    assert!(opened.closes_at().is_some(), "the deadline is out of range");
+    Response::set_state(encode(&opened))
 }
 
 /// Accepts a claim from the program's participant: checks the root is current, then spends each
-/// nullifier, reaching its new PDA with its seed.
+/// nullifier, reaching its new PDA with its seed. The claim lands only before the deadline.
 pub fn claim(
     input: &ReceiveInput,
     period: Period,
@@ -159,7 +145,6 @@ pub fn claim(
         "claims come from the program's participant actor"
     );
     let state = published_state(input, period);
-    assert!(!state.closed, "period {period}'s claims have closed");
     assert_eq!(
         (root, leaf_count),
         (state.published.root, state.published.leaf_count),
@@ -167,14 +152,15 @@ pub fn claim(
     );
 
     let program = input.receiver.program_account_id;
-    nullifiers
-        .into_iter()
-        .fold(Response::keep_state(), |response, nf| {
+    nullifiers.into_iter().fold(
+        Response::keep_state().block_window(..deadline(&state)),
+        |response, nf| {
             response.send(
                 SyncMessage::new(nullifier_actor(program, &nf), &Message::Spend { period })
                     .with_pda_seeds([nullifier_seed(&nf)]),
             )
-        })
+        },
+    )
 }
 
 #[cfg(test)]
@@ -241,13 +227,12 @@ mod tests {
         stored(&reply(PERIOD, &encode(&pending), now))
     }
 
-    fn state_of(period: Period, closed: bool) -> Vec<u8> {
+    fn state_of(period: Period) -> Vec<u8> {
         encode(&PeriodState {
             period,
             revision: 0,
             published: published([1; 32]),
             published_at: Some(PUBLISHED_AT),
-            closed,
         })
     }
 
@@ -312,7 +297,6 @@ mod tests {
                 revision: 0,
                 published: published([1; 32]),
                 published_at: None,
-                closed: false,
             }
         );
         let opened = stored(&reply(PERIOD, &encode(&pending), PUBLISHED_AT));
@@ -411,7 +395,6 @@ mod tests {
             revision: Revision::MAX,
             published: published([1; 32]),
             published_at: Some(PUBLISHED_AT),
-            closed: false,
         };
         let _response = publish(0, [2; 32], &encode(&last));
     }
@@ -460,65 +443,22 @@ mod tests {
 
     #[test]
     fn a_fix_only_reads_the_clock() {
-        let fix = publish_as(PERIOD, 1, published([1; 32]), &state_of(PERIOD, false));
+        let fix = publish_as(PERIOD, 1, published([1; 32]), &state_of(PERIOD));
         assert!(sent(&fix).is_empty());
     }
 
     #[test]
-    #[should_panic(expected = "period 3 is closed: its claims are over")]
-    fn a_closed_period_cannot_be_fixed() {
-        let _response = publish_as(PERIOD, 1, published([1; 32]), &state_of(PERIOD, true));
+    fn a_fix_lands_only_before_the_current_deadline() {
+        let fix = publish_as(PERIOD, 1, published([1; 32]), &state_of(PERIOD));
+        assert_eq!(fix.validity.blocks.end(), Some(CLOSES_AT));
+        let first = publish_as(PERIOD, 0, published([1; 32]), &[]);
+        assert_eq!(first.validity.blocks.end(), None);
     }
 
     #[test]
-    fn anyone_can_ask_to_close_a_period() {
-        for from in [None, Some(from_another_program())] {
-            let response = deliver_as(
-                PERIOD,
-                from,
-                &state_of(PERIOD, false),
-                Message::Close { period: PERIOD },
-            );
-            assert!(response.post_state.is_none());
-            assert!(sent(&response).is_empty());
-        }
-    }
-
-    #[test]
-    fn the_clock_closes_a_period_at_its_deadline() {
-        let closed = stored(&reply(PERIOD, &state_of(PERIOD, false), CLOSES_AT));
-        assert!(closed.closed);
-        assert_eq!(closed.published_at, Some(PUBLISHED_AT));
-        assert!(stored(&reply(PERIOD, &state_of(PERIOD, false), CLOSES_AT + 1)).closed);
-    }
-
-    #[test]
-    #[should_panic(expected = "period 3 closes at block 300, not 299")]
-    fn the_clock_before_the_deadline_refuses_to_close() {
-        let _response = reply(PERIOD, &state_of(PERIOD, false), CLOSES_AT - 1);
-    }
-
-    #[test]
-    #[should_panic(expected = "period 3 is already closed")]
-    fn closing_a_closed_period_fails() {
-        let _response = deliver_as(
-            PERIOD,
-            None,
-            &state_of(PERIOD, true),
-            Message::Close { period: PERIOD },
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "period 3 is already closed")]
-    fn the_clock_cannot_close_a_closed_period() {
-        let _response = reply(PERIOD, &state_of(PERIOD, true), CLOSES_AT);
-    }
-
-    #[test]
-    #[should_panic(expected = "period 3 is not published")]
-    fn closing_an_unpublished_period_fails() {
-        let _response = deliver_as(PERIOD, None, &[], Message::Close { period: PERIOD });
+    #[should_panic(expected = "the clock answers only a publication")]
+    fn a_clock_reply_outside_a_publication_fails() {
+        let _response = reply(PERIOD, &state_of(PERIOD), CLOSES_AT);
     }
 
     #[test]
@@ -532,7 +472,7 @@ mod tests {
     fn a_timestamp_reply_fails() {
         let input = deliver_reply(
             period_actor(PROGRAM, PERIOD),
-            &state_of(PERIOD, false),
+            &state_of(PERIOD),
             Reply::Timestamp(CLOSES_AT),
         );
         let _response = clock_reply(&input, Reply::Timestamp(CLOSES_AT));
@@ -541,18 +481,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "not period 3's actor")]
     fn a_clock_reply_fails_at_another_periods_actor() {
-        let _response = reply(PERIOD + 1, &state_of(PERIOD, false), CLOSES_AT);
-    }
-
-    #[test]
-    #[should_panic(expected = "not period 3's actor")]
-    fn a_close_for_one_period_fails_at_another_periods_actor() {
-        let _response = deliver_as(
-            PERIOD + 1,
-            None,
-            &state_of(PERIOD + 1, false),
-            Message::Close { period: PERIOD },
-        );
+        let _response = reply(PERIOD + 1, &state_of(PERIOD), CLOSES_AT);
     }
 
     #[test]
@@ -566,7 +495,7 @@ mod tests {
     fn a_published_predecessor_confirms_and_stays_as_it_was() {
         let response = deliver_from_period(
             PERIOD,
-            &state_of(PERIOD, false),
+            &state_of(PERIOD),
             Message::ConfirmPublished { period: PERIOD },
         );
         assert!(response.post_state.is_none());
@@ -577,7 +506,7 @@ mod tests {
     #[should_panic(expected = "only a period actor asks for its predecessor")]
     fn confirm_published_as_the_root_call_fails() {
         let message = Message::ConfirmPublished { period: PERIOD };
-        let _response = deliver_as(PERIOD, None, &state_of(PERIOD, false), message);
+        let _response = deliver_as(PERIOD, None, &state_of(PERIOD), message);
     }
 
     #[test]
@@ -587,7 +516,7 @@ mod tests {
         let _response = deliver_as(
             PERIOD,
             Some(from_another_program()),
-            &state_of(PERIOD, false),
+            &state_of(PERIOD),
             message,
         );
     }
@@ -598,7 +527,7 @@ mod tests {
         let _response = deliver_as(
             PERIOD + 1,
             Some(period_actor(PROGRAM, PERIOD + 2)),
-            &state_of(PERIOD + 1, false),
+            &state_of(PERIOD + 1),
             Message::ConfirmPublished { period: PERIOD },
         );
     }
@@ -619,7 +548,6 @@ mod tests {
             revision: 0,
             published: published(root),
             published_at: Some(PUBLISHED_AT),
-            closed: false,
         })
     }
 
@@ -641,6 +569,13 @@ mod tests {
             .map(|nf| (nullifier_actor(PROGRAM, nf), [nullifier_seed(nf)].into()))
             .collect();
         assert_eq!(sent, expected);
+    }
+
+    #[test]
+    fn a_claim_lands_only_before_the_deadline() {
+        let response = claim_from(Some(participant()), [1; 32], &published_state_with([1; 32]));
+        assert_eq!(response.validity.blocks.end(), Some(CLOSES_AT));
+        assert_eq!(response.validity.blocks.start(), None);
     }
 
     #[test]
@@ -669,12 +604,6 @@ mod tests {
     #[should_panic(expected = "claims come from the program's participant actor")]
     fn a_claim_as_the_root_call_fails() {
         let _response = claim_from(None, [1; 32], &published_state_with([1; 32]));
-    }
-
-    #[test]
-    #[should_panic(expected = "period 3's claims have closed")]
-    fn a_claim_to_a_closed_period_fails() {
-        let _response = claim_from(Some(participant()), [1; 32], &state_of(PERIOD, true));
     }
 
     #[test]

@@ -31,10 +31,10 @@ operator's own private account, and are redeemed at the end of the testnet.
 4. **Claims have a deadline.** A period's vouchers can be claimed from its publication until a
    period and the grace later, in LEZ blocks: the clock at publication plus
    `PERIOD_BLOCKS + GRACE_BLOCKS` (120,960 + 17,280, about 16 days at 10 s blocks). A fix restarts
-   the window from the clock at the fix, so every voucher of the fixed tree gets all of it. Once the
-   clock reaches the deadline, anyone can send `Close`: the period reads the clock and closes. A
-   closed period takes no more claims and no more fixes. Claims themselves never read the clock, so
-   a claim's proof doesn't expire with the block; one that lands after the close reverts whole.
+   the window from the clock at the fix, so every voucher of the fixed tree gets all of it. A claim,
+   and a fix, return a block validity window ending at the deadline, so the sequencer includes
+   them only in blocks before it; one that lands later reverts whole. Claims don't read the clock,
+   so a claim's proof stays valid right up to the deadline.
 
 ## The oracle
 
@@ -62,15 +62,14 @@ window, and the period length for `run`; shorter values are for testing.
 --payer <ACCOUNT>` runs the oracle as a service: every `--interval-secs` (5) it finds the first
 period not yet published on chain, publishes it once the LEZ clock is past its last block, and sends
 it again if it has not landed after a minute (a second first publication of a period is refused on
-chain, so a resend never publishes twice). While it waits, it closes any open period whose deadline
-the clock has reached. It keeps no state of its own, so a restart picks up where the chain is.
-`participation-oracle close --period <K>` sends a close by hand.
+chain, so a resend never publishes twice). It keeps no state of its own, so a restart picks up where
+the chain is.
 
 ## The operator CLI
 
 `participation claim` claims the node's vouchers in every open period. It reads only open periods: a
 cursor in the wallet's home (`participation-cursor`) holds the first period that may still be open
-and the first voucher index that may still be in one, so closed periods are not read again. A period
+and the first voucher index that may still be in one, so periods past their deadline are not read again. A period
 is read from the operator's own Bedrock node over the slots its publication covers, and one whose
 blocks don't give its published root fails alone, and the others are still claimed. When a
 batch fails, the wallet reads its nullifier accounts: it records the spent ones and resubmits the

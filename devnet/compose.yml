@@ -82,8 +82,8 @@ services:
     restart: unless-stopped
     networks: { devnet: { ipv4_address: 172.28.0.20 } }
 
-  # Publishes each period's vouchers from node-0's finalized blocks, and closes periods past their
-  # deadline. Waits for `just devnet up` to deploy the program and record its launch.
+  # Publishes each period's vouchers from node-0's finalized blocks. Waits for `just devnet up` to
+  # deploy the program and record its launch.
   oracle:
     image: participation-devnet/oracle
     build:

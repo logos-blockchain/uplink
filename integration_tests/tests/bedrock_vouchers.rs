@@ -74,7 +74,6 @@ async fn the_service_publishes_each_period_from_bedrock_blocks() -> Result<()> {
         }
         match service.step(&mut cursor).await? {
             Step::Sent { period, .. } => sent.push(period),
-            Step::Closing { period, .. } => bail!("period {period} should not be overdue yet"),
             Step::Unconfirmed { .. } | Step::Running { .. } | Step::Unfinalized { .. } => {}
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -93,7 +92,7 @@ async fn the_service_publishes_each_period_from_bedrock_blocks() -> Result<()> {
         | Step::Sent { period, .. } => {
             assert_eq!(period, FIRST_PERIOD + 2);
         }
-        other @ (Step::Unconfirmed { .. } | Step::Closing { .. }) => {
+        other @ Step::Unconfirmed { .. } => {
             bail!("a restarted service should move on to period 2, not {other:?}")
         }
     }

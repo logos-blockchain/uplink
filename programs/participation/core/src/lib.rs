@@ -83,8 +83,6 @@ pub enum Message {
     /// Period → its predecessor, on its first publication: refused unless the predecessor is
     /// published, so periods are published in order.
     ConfirmPublished { period: Period },
-    /// Anyone → period: closes it once the clock is at its deadline.
-    Close { period: Period },
 }
 
 /// What a publication puts on chain for a period, all of it signed by the oracle.
@@ -107,15 +105,19 @@ pub struct PeriodState {
     /// The clock when the current revision was published: `None` only until the clock answers,
     /// within the publishing transaction.
     pub published_at: Option<Height>,
-    /// No more claims or fixes.
-    pub closed: bool,
 }
 
 impl PeriodState {
-    /// The block from which the period may be closed.
+    /// The first block that takes no more claims or fixes.
     #[must_use]
     pub fn closes_at(&self) -> Option<Height> {
         self.published_at?.checked_add(self.published.window)
+    }
+
+    /// Whether a claim or fix can land in `block`.
+    #[must_use]
+    pub fn open_in(&self, block: Height) -> bool {
+        self.closes_at().is_some_and(|closes_at| block < closes_at)
     }
 }
 
@@ -280,10 +282,6 @@ mod tests {
                 Message::ConfirmPublished { period: 3 },
                 layout(4, &[&3_u32.to_le_bytes()]),
             ),
-            (
-                Message::Close { period: 3 },
-                layout(5, &[&3_u32.to_le_bytes()]),
-            ),
         ];
         for (message, expected) in cases {
             assert_eq!(encode(&message), expected, "{message:?}");
@@ -365,11 +363,13 @@ mod tests {
                 window: 12,
             },
             published_at: None,
-            closed: false,
         };
         assert_eq!(state.closes_at(), None);
+        assert!(!state.open_in(0));
         state.published_at = Some(41);
         assert_eq!(state.closes_at(), Some(53));
+        assert!(state.open_in(52));
+        assert!(!state.open_in(53));
         state.published_at = Some(Height::MAX);
         assert_eq!(state.closes_at(), None);
     }

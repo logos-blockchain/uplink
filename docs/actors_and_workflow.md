@@ -8,7 +8,7 @@ An actor is `(account, program)`, and its state is the program's slot in that ac
 
 | Actor | Account | Visibility | State | Receives | Sends |
 | --- | --- | --- | --- | --- | --- |
-| Period | PDA of `period` | public | `PeriodState` | `Publish` (root call, signed by the oracle key); `Close` (from anyone); `Claim` (from participant); `ConfirmPublished` (from a period); the clock's `Reply` | `Spend` → nullifier; `ConfirmPublished` → its predecessor; `ReadBlockId` → the clock |
+| Period | PDA of `period` | public | `PeriodState` | `Publish` (root call, signed by the oracle key); `Claim` (from participant); `ConfirmPublished` (from a period); the clock's `Reply` | `Spend` → nullifier; `ConfirmPublished` → its predecessor; `ReadBlockId` → the clock |
 | Nullifier | PDA of `nf` | public | `Spent` | `Spend` (from period) | nothing |
 | Participant | user's private account | private | `ParticipationState` | `ProveClaim` (root call) | `Claim` → period |
 
@@ -18,7 +18,7 @@ An actor is `(account, program)`, and its state is the program's slot in that ac
                                (PDA)     (root call, private)                (one per nf, PDA)
 ```
 
-There is no oracle actor. The oracle is a hardcoded public key, `ORACLE_PUBLIC_KEY`, and the period actor checks its signature on each publication. The period actor reads LEZ's clock program (`clock_core`) for the block a publication or a close lands in: it sends `ReadBlockId { granularity: 1 }`, and the clock replies to it in the same transaction.
+There is no oracle actor. The oracle is a hardcoded public key, `ORACLE_PUBLIC_KEY`, and the period actor checks its signature on each publication. The period actor reads LEZ's clock program (`clock_core`) for the block a publication lands in: it sends `ReadBlockId { granularity: 1 }`, and the clock replies to it in the same transaction.
 
 ## Workflow in brief
 
@@ -28,7 +28,7 @@ There is no oracle actor. The oracle is a hardcoded public key, `ORACLE_PUBLIC_K
 4. **The user claims.** The wallet sends `ProveClaim` (secrets and paths) to the user's private participant actor. Inside the proof, the participant checks each voucher is in the tree, adds one point per voucher to its own state, and sends `Claim` (nullifiers only) to the period actor.
 5. **The vouchers are spent.** The period actor checks the root is current and sends `Spend` to one nullifier actor per voucher. A voucher already claimed fails here, and the whole claim reverts.
 6. **Points accumulate privately**, per period, in the participant's state. Only the nullifiers and the period are public.
-7. **The period closes** a period and the grace after its publication: once the clock reaches that block, anyone sends `Close`, and the period reads the clock and closes.
+7. **The period's claims end** a period and the grace after its publication: claims and fixes carry a block validity window ending at that block, so the sequencer includes none at or after it.
 8. **At the end of the testnet, the user redeems** by opening the participant account to show its points (deferred).
 
 Section *Workflows* below gives each step in detail.
@@ -68,8 +68,6 @@ pub enum Message {
     Spend { period: Period },
     // period → its predecessor, on a first publication: refused unless the predecessor is published
     ConfirmPublished { period: Period },
-    // anyone → period: closes it once the clock is at its deadline
-    Close { period: Period },
 }
 
 /// What a publication puts on chain for a period, all of it signed by the oracle.
@@ -215,11 +213,12 @@ pub struct PeriodState {
     /// The clock when the current revision was published: `None` only until the clock answers,
     /// within the publishing transaction.
     pub published_at: Option<Height>,
-    pub closed: bool,
 }
 impl PeriodState {
-    /// `published_at + published.window`: the block from which the period may be closed.
+    /// `published_at + published.window`: the first block that takes no more claims or fixes.
     pub fn closes_at(&self) -> Option<Height>;
+    /// Whether a claim or fix can land in `block`.
+    pub fn open_in(&self, block: Height) -> bool;
 }
 
 #[derive(BorshSerialize, BorshDeserialize)]
@@ -254,7 +253,6 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
         Message::Claim { period, root, leaf_count, nullifiers } => period::claim(input, period, root, leaf_count, nullifiers),
         Message::Spend { period } => nullifier::spend(input, period),
         Message::ConfirmPublished { period } => period::confirm_published(input, period),
-        Message::Close { period } => period::close(input, period),
         Message::ProveClaim { period, root, leaf_count, openings } => participant::prove_claim(input, period, root, leaf_count, &openings),
     }
 }
@@ -264,15 +262,15 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
 
 **Identity:** `period_actor(program, period)`, a public PDA of the program.
 
-**State:** `PeriodState { period, revision, published, published_at, closed }`; empty until published.
+**State:** `PeriodState { period, revision, published, published_at }`; empty until published.
 
-**Lifecycle:** empty → revision 0 (published) → revision 1, 2, … (fixes, unexpected) → closed. Every publication is the same `Publish` message; the state decides the revision. The 256th fix fails (`u8` overflow) rather than wrapping to 0, which would make the first signature valid again.
+**Lifecycle:** empty → revision 0 (published) → revision 1, 2, … (fixes, unexpected), each before the deadline. Every publication is the same `Publish` message; the state decides the revision. The 256th fix fails (`u8` overflow) rather than wrapping to 0, which would make the first signature valid again.
 
 **Order and deadline.** Periods are published in order, after they end, starting at `FIRST_PERIOD` (0). A first publication sends `ConfirmPublished` to period n − 1, reached with its seed and declared in the oracle's transaction, which refuses unless it is published: so periods can't be published out of order.
 
-Every publication, first or fix, stores the state with `published_at: None` and reads the clock; the clock's reply sets `published_at`, so the period's deadline is `published_at + window`, and a fix restarts it. The reply finds `published_at` empty only within the publishing transaction, which is how the period tells it from a close's.
+Every publication, first or fix, stores the state with `published_at: None` and reads the clock; the clock's reply sets `published_at`, so the period's deadline is `published_at + window`, and a fix restarts it. The reply finds `published_at` empty only within the publishing transaction, and refuses otherwise. Every transaction that publishes declares the clock's actor.
 
-`Close` is anyone's: the period reads the clock, and the reply closes it if the clock is at or past the deadline, and otherwise reverts. A closed period refuses `Claim` and fixes. Claims don't read the clock, so a period stays claimable past its deadline until someone closes it; the oracle service closes each one when due. Every transaction that reads the clock declares the clock's actor.
+`claim` and a fix return `block_window(..closes_at)`: the sequencer includes the transaction only in a block before the deadline, and otherwise it reverts whole. Nothing closes a period: past its deadline, no claim or fix can land. Claims don't read the clock, so a claim's proof stays valid right up to the deadline. (A private transaction that read the clock would stay valid only while the value it read is unchanged, which at a granularity of one block is shorter than a proof takes.)
 
 ```rust
 // period.rs
@@ -299,6 +297,13 @@ fn published_state(input: &ReceiveInput, period: Period) -> PeriodState {
     decode(&input.pre_state).unwrap_or_else(|| panic!("period {period} is not published"))
 }
 
+/// The first block that takes no more claims or fixes of a published period.
+fn deadline(state: &PeriodState) -> u64 {
+    state
+        .closes_at()
+        .unwrap_or_else(|| panic!("period {} has no deadline", state.period))
+}
+
 fn read_clock(response: Response) -> Response {
     response.send_sync(
         clock_actor(),
@@ -309,7 +314,7 @@ fn read_clock(response: Response) -> Response {
 /// Stores the period's first root, or replaces it: the revision follows from the state, and the
 /// oracle's signature must be for it. Either way the clock's reply starts the claim window, so a
 /// fix restarts it. A first publication requires its predecessor's, so periods are published in
-/// order. A closed period can't be fixed.
+/// order. A fix lands only before the current deadline.
 pub fn publish(
     input: &ReceiveInput,
     period: Period,
@@ -322,11 +327,8 @@ pub fn publish(
         "claims stay open for at least a block"
     );
 
-    let revision = decode::<PeriodState>(&input.pre_state).map_or(0, |state| {
-        assert!(
-            !state.closed,
-            "period {period} is closed: its claims are over"
-        );
+    let current = decode::<PeriodState>(&input.pre_state);
+    let revision = current.as_ref().map_or(0, |state| {
         state
             .revision
             .checked_add(1)
@@ -349,19 +351,19 @@ pub fn publish(
         revision,
         published,
         published_at: None,
-        closed: false,
     }));
-    if revision == 0
-        && let Some(previous) = predecessor(period)
-    {
-        response = response.send(
+    response = match (&current, predecessor(period)) {
+        // A fix lands only before the current deadline.
+        (Some(state), _) => response.block_window(..deadline(state)),
+        (None, Some(previous)) => response.send(
             SyncMessage::new(
                 period_actor(input.receiver.program_account_id, previous),
                 &Message::ConfirmPublished { period: previous },
             )
             .with_pda_seeds([period_seed(previous)]),
-        );
-    }
+        ),
+        (None, None) => response,
+    };
     read_clock(response)
 }
 
@@ -379,47 +381,27 @@ pub fn confirm_published(input: &ReceiveInput, period: Period) -> Response {
     Response::keep_state()
 }
 
-/// Asks the clock whether this period's deadline has passed: anyone can send it.
-pub fn close(input: &ReceiveInput, period: Period) -> Response {
-    assert_receiver(input, period);
-    let state = published_state(input, period);
-    assert!(!state.closed, "period {period} is already closed");
-    read_clock(Response::keep_state())
-}
-
-/// The clock's reply: starts the claim window of a revision just published, or else closes the
-/// period if its deadline has passed.
+/// The clock's reply to a publication: starts the claim window of the revision just published.
 pub fn clock_reply(input: &ReceiveInput, reply: Reply) -> Response {
     let Reply::BlockId(now) = reply else {
         panic!("a period reads only the clock's block ID");
     };
     let state: PeriodState = decode(&input.pre_state).expect("the clock answers a period actor");
-    let period = state.period;
-    assert_receiver(input, period);
-    if state.published_at.is_none() {
-        let opened = PeriodState {
-            published_at: Some(now),
-            ..state
-        };
-        assert!(opened.closes_at().is_some(), "the deadline is out of range");
-        return Response::set_state(encode(&opened));
-    }
-    assert!(!state.closed, "period {period} is already closed");
-    let closes_at = state
-        .closes_at()
-        .expect("a published period has a deadline");
+    assert_receiver(input, state.period);
     assert!(
-        now >= closes_at,
-        "period {period} closes at block {closes_at}, not {now}"
+        state.published_at.is_none(),
+        "the clock answers only a publication"
     );
-    Response::set_state(encode(&PeriodState {
-        closed: true,
+    let opened = PeriodState {
+        published_at: Some(now),
         ..state
-    }))
+    };
+    assert!(opened.closes_at().is_some(), "the deadline is out of range");
+    Response::set_state(encode(&opened))
 }
 
 /// Accepts a claim from the program's participant: checks the root is current, then spends each
-/// nullifier, reaching its new PDA with its seed.
+/// nullifier, reaching its new PDA with its seed. The claim lands only before the deadline.
 pub fn claim(
     input: &ReceiveInput,
     period: Period,
@@ -433,7 +415,6 @@ pub fn claim(
         "claims come from the program's participant actor"
     );
     let state = published_state(input, period);
-    assert!(!state.closed, "period {period}'s claims have closed");
     assert_eq!(
         (root, leaf_count),
         (state.published.root, state.published.leaf_count),
@@ -441,14 +422,15 @@ pub fn claim(
     );
 
     let program = input.receiver.program_account_id;
-    nullifiers
-        .into_iter()
-        .fold(Response::keep_state(), |response, nf| {
+    nullifiers.into_iter().fold(
+        Response::keep_state().block_window(..deadline(&state)),
+        |response, nf| {
             response.send(
                 SyncMessage::new(nullifier_actor(program, &nf), &Message::Spend { period })
                     .with_pda_seeds([nullifier_seed(&nf)]),
             )
-        })
+        },
+    )
 }
 ```
 
@@ -562,7 +544,6 @@ The handler can't tell whether it is running privately. If a wallet sent `ProveC
 | Period (`Publish`) | signed by `ORACLE_PUBLIC_KEY` for the next revision | the oracle key |
 | Period (`Claim`) | from any actor of this program | only `participant::prove_claim` sends `Claim`, after verifying every opening |
 | Period (`ConfirmPublished`) | from any actor of this program | only `period::publish` sends it, on a first publication |
-| Period (`Close`) | anyone | the clock's reply decides |
 | Period (the clock's `Reply`) | from `clock_actor()` | the clock replies only to its sender, and only a period actor of this program sends it `ReadBlockId` |
 | Nullifier | from any actor of this program; empty state | only `period::claim` sends `Spend`, after checking the root |
 | Participant | root call, authorized | the private account's owner |
@@ -645,9 +626,8 @@ Public: the period, the root, the k nullifiers (and so k). Private: the particip
 | Publish or correct without the oracle key | period | signature doesn't verify |
 | Resend an earlier signed publication, or use one on another deployment | period | the signature covers the revision and the program |
 | A 256th fix | period | the revision would overflow |
-| Claim period k once it is closed | period | the period is closed |
-| Close period k before its deadline | period | the clock's reply is before the deadline |
-| Fix a closed period | period | the period is closed |
+| Claim period k at or past its deadline | sequencer | outside the claim's block validity window |
+| Fix a period at or past its deadline | sequencer | outside the fix's block validity window |
 | Publish period n before period n − 1 | period n − 1 | `ConfirmPublished`: not published |
 
 ### 6. Read points (user)
@@ -660,6 +640,6 @@ The user opens the participant's private account to get paid. The opening must p
 
 ## Points to check in review
 
-- **Admission of public PDAs.** `v0.4.1` delivers to a public account only if it exists, the sending program attaches a seed deriving it, or the transaction carries `PublicAccountEvidence::Pda` for it. So `Publish` always carries the period's PDA evidence (used only on a first publication), and `Spend`'s `with_pda_seeds` is required, since every nullifier PDA is new. Separately, every public actor a transaction touches must be declared in it: the period actors and the clock in `Publish` and `Close`, and the period and nullifier actors in a claim. Commit 1's check 2 confirms both.
+- **Admission of public PDAs.** `v0.4.1` delivers to a public account only if it exists, the sending program attaches a seed deriving it, or the transaction carries `PublicAccountEvidence::Pda` for it. So `Publish` always carries the period's PDA evidence (used only on a first publication), and `Spend`'s `with_pda_seeds` is required, since every nullifier PDA is new. Separately, every public actor a transaction touches must be declared in it: the period actors and the clock in `Publish`, and the period and nullifier actors in a claim. Commit 1's check 2 confirms both.
 - **`from_own_program()` for a message from a private actor.** Settled by reading `v0.4.1`: the executor sets a private sender's program id to the program that ran, and the prover can only blind its account id. Commit 1's spike confirms it by running it.
 - **The participant's points use the same period numbering as the oracle.** Nothing stops a user claiming into the same participant from many periods; that's intended.

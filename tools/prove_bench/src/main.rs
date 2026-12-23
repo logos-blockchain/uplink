@@ -121,7 +121,6 @@ fn main() {
         revision: 0,
         published: published(root),
         published_at: Some(0),
-        closed: false,
     };
     state.force_insert_account(
         period.account_id,

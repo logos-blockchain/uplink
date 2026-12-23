@@ -3,13 +3,14 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, anyhow};
+use clock_core::{ClockAccountData, clock_actor};
 use lee::{
     AccountId, error::LeeError, privacy_preserving_transaction::circuit::ProgramCatalog,
     program::Program,
 };
 use participation_core::{
-    MerkleIndex, MerkleNode, Message, Nullifier, Opening, ParticipationState, Period, PeriodState,
-    Points, Spent,
+    Height, MerkleIndex, MerkleNode, Message, Nullifier, Opening, ParticipationState, Period,
+    PeriodState, Points, Spent,
     actors::{nullifier_actor, nullifier_seed, period_actor, period_seed},
     decode,
     voucher::nullifier,
@@ -179,6 +180,19 @@ impl<C: WalletSequencerClient> ClaimBackend for LezBackend<'_, C> {
             }));
         }
         Ok(spent)
+    }
+
+    async fn next_block(&mut self) -> Result<Height> {
+        let clock = clock_actor();
+        let account = self
+            .wallet
+            .get_account_view(clock)
+            .await?
+            .context("the clock account is missing")?;
+        let data: ClockAccountData =
+            borsh::from_slice(account.data.actor_state(clock.program_account_id))
+                .context("the clock account does not decode")?;
+        Ok(data.block_id.saturating_add(1))
     }
 }
 

@@ -21,7 +21,7 @@ use lee::AccountId;
 use participation_core::{Opening, PeriodState, merkle::MerkleTree, predecessor};
 use participation_oracle::{
     bedrock::{BedrockNode, first_slot},
-    period_state,
+    lez_block, period_state,
     service::first_unpublished,
 };
 use participation_wallet::{
@@ -119,8 +119,7 @@ async fn main() -> Result<()> {
                 let state = &found.state;
                 match &found.opened {
                     Ok(opened) => println!(
-                        "period {}: open, may close from block {}, {} of {} vouchers are this \
-                         node's",
+                        "period {}: open, closes at block {}, {} of {} vouchers are this node's",
                         state.period,
                         state
                             .closes_at()
@@ -183,7 +182,7 @@ async fn main() -> Result<()> {
                         report.claimed, report.already_recorded, report.claimed_elsewhere
                     ),
                     Err(error) if error.downcast_ref::<PeriodClosed>().is_some() => println!(
-                        "period {period}: closed before its claim landed; what it had not claimed \
+                        "period {period}: its deadline passed before its claim landed; what it had not claimed \
                          is lost"
                     ),
                     Err(error) => {
@@ -233,6 +232,8 @@ async fn find(
         Ok(period_state(wallet, program, period).await?.is_some())
     })
     .await?;
+    // The clock is the last block's: a claim lands in a later one.
+    let next_block = lez_block(wallet).await?.saturating_add(1);
     let mut found = Vec::new();
     let mut open_from = None;
     let mut period = cursor.open_from;
@@ -240,7 +241,7 @@ async fn find(
         let state = period_state(wallet, program, period)
             .await?
             .with_context(|| format!("period {period} is not published"))?;
-        if !state.closed {
+        if state.open_in(next_block) {
             open_from.get_or_insert(period);
             let opened = open(wallet, program, &node, source.start_slot, &mine, &state).await;
             found.push(Found { state, opened });

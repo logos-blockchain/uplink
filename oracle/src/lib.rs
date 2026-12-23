@@ -106,14 +106,19 @@ pub fn publication(
     }
 }
 
-/// The revision a publication of `period` must be signed for, given its current state.
-pub fn next_revision(state: Option<&PeriodState>, publishing: Publishing) -> Result<Revision> {
+/// The revision a publication of `period` must be signed for, given its current state, to land in
+/// `block`.
+pub fn next_revision(
+    state: Option<&PeriodState>,
+    publishing: Publishing,
+    block: Height,
+) -> Result<Revision> {
     match (state, publishing) {
         (None, Publishing::First) => Ok(0),
         (None, Publishing::Fix) => bail!("the period has no root to fix"),
         (Some(_), Publishing::First) => bail!("the period already has a root; fix it instead"),
-        (Some(state), Publishing::Fix) if state.closed => {
-            bail!("the period is closed: its claims are over")
+        (Some(state), Publishing::Fix) if !state.open_in(block) => {
+            bail!("the period's claims are over")
         }
         (Some(state), Publishing::Fix) => state
             .revision
@@ -179,7 +184,9 @@ pub async fn publish(
     payer: AccountId,
 ) -> Result<(HashType, Revision)> {
     let state = period_state(wallet, program, period).await?;
-    let revision = next_revision(state.as_ref(), publishing)?;
+    // The clock is the last block's: the publication lands in a later one.
+    let next_block = lez_block(wallet).await?.saturating_add(1);
+    let revision = next_revision(state.as_ref(), publishing, next_block)?;
     // Periods are published in order: the program refuses otherwise, so say why first.
     let mut touched = vec![period];
     if revision == 0
@@ -209,25 +216,6 @@ pub async fn publish(
         .await
         .map_err(|error| anyhow::anyhow!("the publication was not sent: {error}"))?;
     Ok((hash, revision))
-}
-
-/// Closes `period`, past its deadline; paid by `payer`.
-pub async fn close(
-    wallet: &WalletCore<impl wallet::WalletSequencerClient>,
-    program: AccountId,
-    period: Period,
-    payer: AccountId,
-) -> Result<HashType> {
-    let message = Message::Close { period };
-    wallet
-        .send_pub_tx_paid_by(
-            vec![period_mention(program, period), clock_mention()],
-            0,
-            Program::serialize_message(message)?,
-            Some(payer),
-        )
-        .await
-        .map_err(|error| anyhow::anyhow!("the close was not sent: {error}"))
 }
 
 #[cfg(test)]
@@ -280,22 +268,18 @@ mod tests {
             revision: 4,
             published: published(&MerkleTree::build(&cms(2)), 1, 2),
             published_at: Some(3),
-            closed: false,
         };
-        assert_eq!(next_revision(None, Publishing::First).unwrap(), 0);
-        assert_eq!(next_revision(Some(&state), Publishing::Fix).unwrap(), 5);
-        assert!(next_revision(None, Publishing::Fix).is_err());
-        assert!(next_revision(Some(&state), Publishing::First).is_err());
+        assert_eq!(next_revision(None, Publishing::First, 4).unwrap(), 0);
+        assert_eq!(next_revision(Some(&state), Publishing::Fix, 4).unwrap(), 5);
+        assert!(next_revision(None, Publishing::Fix, 4).is_err());
+        assert!(next_revision(Some(&state), Publishing::First, 4).is_err());
+        // Its deadline is block 5: a fix can't land there.
+        assert!(next_revision(Some(&state), Publishing::Fix, 5).is_err());
         let last = PeriodState {
             revision: Revision::MAX,
             ..state
         };
-        assert!(next_revision(Some(&last), Publishing::Fix).is_err());
-        let closed = PeriodState {
-            closed: true,
-            ..state
-        };
-        assert!(next_revision(Some(&closed), Publishing::Fix).is_err());
+        assert!(next_revision(Some(&last), Publishing::Fix, 4).is_err());
     }
 
     #[test]

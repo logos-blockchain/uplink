@@ -42,6 +42,5 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
         } => period::claim(input, period, root, leaf_count, nullifiers),
         Message::Spend { period } => nullifier::spend(input, period),
         Message::ConfirmPublished { period } => period::confirm_published(input, period),
-        Message::Close { period } => period::close(input, period),
     }
 }

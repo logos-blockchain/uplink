@@ -16,7 +16,8 @@ use std::{
 
 use anyhow::{Context as _, Result, bail, ensure};
 use participation_core::{
-    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Nullifier, Opening, Period, PeriodState, merkle,
+    Height, MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Nullifier, Opening, Period, PeriodState,
+    merkle,
     voucher::{nullifier, voucher_commitment},
 };
 
@@ -24,8 +25,8 @@ pub mod cursor;
 pub mod lez;
 pub mod vouchers;
 
-/// A claim's period closed: its claims are over, and what it had not claimed is lost. A claim
-/// returns it for a period found closed before or between its batches.
+/// A claim's period reached its deadline: its claims are over, and what it had not claimed is lost.
+/// A claim returns it for a period found past its deadline before or between its batches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeriodClosed(pub Period);
 
@@ -98,6 +99,8 @@ pub trait ClaimBackend {
 
     /// Which of `nullifiers` are spent: their actor holds state.
     async fn spent(&mut self, nullifiers: &[Nullifier]) -> Result<Vec<bool>>;
+    /// The first block a transaction sent now can land in: the one after the clock's.
+    async fn next_block(&mut self) -> Result<Height>;
 }
 
 /// What became of a submitted batch.
@@ -237,7 +240,7 @@ async fn ensure_current(
     let Some(state) = backend.period_state(period).await? else {
         bail!("period {period} is not published");
     };
-    if state.closed {
+    if !state.open_in(backend.next_block().await?) {
         return Err(PeriodClosed(period).into());
     }
     ensure!(
@@ -271,9 +274,10 @@ mod tests {
         spent: BTreeSet<Nullifier>,
         state: Option<PeriodState>,
         submitted: Vec<usize>,
-        /// Closes the period once this many batches have landed, as a publication past its
-        /// deadline would.
-        close_after: Option<usize>,
+        /// The block the next batch would land in.
+        next_block: Height,
+        /// Moves the clock to the period's deadline once this many batches have landed.
+        deadline_after: Option<usize>,
         landed: usize,
         mode: Mode,
     }
@@ -295,10 +299,9 @@ mod tests {
                 .iter()
                 .map(|opening| nullifier(&opening.secret))
                 .collect();
-            let current = self
-                .state
-                .as_ref()
-                .is_some_and(|state| state.published.root == root && !state.closed);
+            let current = self.state.as_ref().is_some_and(|state| {
+                state.published.root == root && state.open_in(self.next_block)
+            });
             let refused = || Submitted::Failed {
                 reason: "refused".to_owned(),
             };
@@ -312,10 +315,10 @@ mod tests {
             }
             self.spent.extend(nullifiers);
             self.landed = self.landed.saturating_add(1);
-            if self.close_after == Some(self.landed)
-                && let Some(state) = self.state.as_mut()
+            if self.deadline_after == Some(self.landed)
+                && let Some(closes_at) = self.state.as_ref().and_then(PeriodState::closes_at)
             {
-                state.closed = true;
+                self.next_block = closes_at;
             }
             Ok(if self.mode == Mode::NoReceipt {
                 Submitted::Unknown
@@ -329,6 +332,10 @@ mod tests {
                 .iter()
                 .map(|nf| self.spent.contains(nf))
                 .collect())
+        }
+
+        async fn next_block(&mut self) -> Result<Height> {
+            Ok(self.next_block)
         }
     }
 
@@ -381,6 +388,10 @@ mod tests {
         async fn spent(&mut self, nullifiers: &[Nullifier]) -> Result<Vec<bool>> {
             self.inner.spent(nullifiers).await
         }
+
+        async fn next_block(&mut self) -> Result<Height> {
+            self.inner.next_block().await
+        }
     }
 
     fn setup(count: u32, name: &str) -> Setup {
@@ -431,10 +442,10 @@ mod tests {
                     window: 100,
                 },
                 published_at: Some(200),
-                closed: false,
             }),
             submitted: Vec::new(),
-            close_after: None,
+            next_block: 201,
+            deadline_after: None,
             landed: 0,
             mode: Mode::Normal,
         }
@@ -606,13 +617,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_closed_period_stops_the_claim_and_records_nothing() {
+    async fn a_period_past_its_deadline_stops_the_claim_and_records_nothing() {
         let mut setup = setup(4, "closed");
         let mut fake = fake(&setup.tree);
-        fake.state = Some(PeriodState {
-            closed: true,
-            ..fake.state.clone().unwrap()
-        });
+        fake.next_block = 300;
         let error = run(&mut fake, &mut setup).await.unwrap_err();
         assert_eq!(error.downcast_ref(), Some(&PeriodClosed(3)), "{error}");
         assert!(fake.submitted.is_empty());
@@ -624,11 +632,11 @@ mod tests {
         let count = u32::try_from(MAX_CLAIM_VOUCHERS).unwrap() + 4;
         let mut setup = setup(count, "midclose");
         let mut fake = fake(&setup.tree);
-        fake.close_after = Some(1);
+        fake.deadline_after = Some(1);
 
         let error = run(&mut fake, &mut setup).await.unwrap_err();
         assert_eq!(error.downcast_ref(), Some(&PeriodClosed(3)), "{error}");
-        // The first batch landed and is recorded; the second failed on the closed period and was
+        // The first batch landed and is recorded; the second failed past the deadline and was
         // not taken for vouchers claimed elsewhere.
         assert_eq!(fake.submitted, vec![MAX_CLAIM_VOUCHERS, 4]);
         let (landed, refused) = setup.openings.split_at(MAX_CLAIM_VOUCHERS);

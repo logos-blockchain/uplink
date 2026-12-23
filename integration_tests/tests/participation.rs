@@ -9,8 +9,8 @@ use anyhow::{Context as _, Result};
 use lee::AccountId;
 use participation_core::{Period, voucher::voucher_commitment};
 use participation_integration_tests::{
-    Participant, TestContext, claim_into, close_period, deploy, new_account, openings,
-    publish_period, secrets, tree,
+    Participant, SHORT_WINDOW, TestContext, claim_into, deploy, new_account, openings,
+    publish_period, publish_period_for, secrets, tree, wait_for_deadline,
 };
 use participation_oracle::Publishing;
 use participation_wallet::{
@@ -385,9 +385,9 @@ async fn lez_funded_private(ctx: &mut TestContext) -> Result<AccountId> {
     lez_integration_tests::funded_private_account(ctx, 10_000_000).await
 }
 
-// Once a period's deadline passes, anyone may close it; the wallet stops before proving.
+// Once a period's deadline passes, its claims are over; the wallet stops before proving.
 #[test]
-async fn a_closed_period_refuses_claims() -> Result<()> {
+async fn a_period_past_its_deadline_refuses_claims() -> Result<()> {
     let Setup {
         mut ctx,
         program,
@@ -396,7 +396,16 @@ async fn a_closed_period_refuses_claims() -> Result<()> {
     let records = Record::new("deadline");
     let secrets = secrets(0, 3);
     let tree = tree(&secrets);
-    for period in PERIOD..=PERIOD + 2 {
+    publish_period_for(
+        &ctx,
+        program,
+        PERIOD,
+        &tree,
+        Publishing::First,
+        SHORT_WINDOW,
+    )
+    .await?;
+    for period in PERIOD + 1..=PERIOD + 2 {
         publish_period(&ctx, program, period, &tree, Publishing::First).await?;
     }
     let skipped = publish_period(&ctx, program, PERIOD + 4, &tree, Publishing::First).await;
@@ -404,7 +413,7 @@ async fn a_closed_period_refuses_claims() -> Result<()> {
         format!("{:#}", skipped.unwrap_err()).contains("must be published before"),
         "publishing must not skip a period"
     );
-    close_period(&ctx, program, PERIOD).await?;
+    wait_for_deadline(&ctx, program, PERIOD).await?;
     let alice = new_account(&mut ctx, true, None).await?;
 
     let late = claim_into(

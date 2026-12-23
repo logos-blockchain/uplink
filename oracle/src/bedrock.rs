@@ -388,7 +388,6 @@ mod tests {
                 window: 1,
             },
             published_at: Some(0),
-            closed: false,
         }
     }
 

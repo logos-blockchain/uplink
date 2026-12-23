@@ -9,7 +9,7 @@
 //! The wallet is loaded the way the LEZ `wallet` binary loads it (`LEE_WALLET_HOME_DIR`), and pays
 //! each transaction from `--payer`. A period's commitments come from a Bedrock node's finalized
 //! blocks (`--node`) or from a file (`--commitments`). `run` publishes every period from the node
-//! once its LEZ blocks are past, and closes periods past their deadline, as a long-running service.
+//! once its LEZ blocks are past, as a long-running service.
 
 use core::time::Duration;
 use std::path::PathBuf;
@@ -25,7 +25,7 @@ use participation_core::{
 use participation_oracle::{
     PathsFile, Publishing,
     bedrock::{BedrockNode, Schedule, first_slot},
-    close, period_state, publish, published, read_commitments,
+    lez_block, period_state, publish, published, read_commitments,
     service::Service,
 };
 use url::Url;
@@ -48,16 +48,7 @@ enum Command {
     /// Replace a period's root (unexpected: only to fix a wrong publication). Restarts its claim
     /// window.
     Correct(PublishArgs),
-    /// Close a period past its deadline.
-    Close {
-        #[arg(long)]
-        period: Period,
-        /// Public account in the wallet that pays the fee.
-        #[arg(long)]
-        payer: AccountId,
-    },
-    /// Publish every period from a Bedrock node once its LEZ blocks are past, and close periods
-    /// past their deadline, until stopped.
+    /// Publish every period from a Bedrock node once its LEZ blocks are past, until stopped.
     Run(RunArgs),
     /// Print a period's published state.
     Show {
@@ -180,11 +171,6 @@ async fn main() -> Result<()> {
         Command::Correct(publish_args) => {
             run_publish(&wallet, args.program, publish_args, Publishing::Fix).await
         }
-        Command::Close { period, payer } => {
-            let hash = close(&wallet, args.program, period, payer).await?;
-            println!("period {period}: closing, transaction {hash}");
-            Ok(())
-        }
         Command::Run(run_args) => {
             let service = Service {
                 wallet: &wallet,
@@ -205,6 +191,7 @@ async fn main() -> Result<()> {
                 .await
         }
         Command::Show { period } => {
+            let next_block = lez_block(&wallet).await?.saturating_add(1);
             match period_state(&wallet, args.program, period).await? {
                 Some(state) => println!(
                     "period {period}: revision {}, root {}, {} vouchers up to slot {}, published at \
@@ -215,7 +202,11 @@ async fn main() -> Result<()> {
                     state.published.last_slot,
                     display(state.published_at),
                     display(state.closes_at()),
-                    if state.closed { ", closed" } else { "" }
+                    if state.open_in(next_block) {
+                        ""
+                    } else {
+                        ", claims over"
+                    }
                 ),
                 None => println!("period {period} is not published"),
             }
