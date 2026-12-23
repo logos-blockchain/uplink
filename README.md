@@ -11,14 +11,15 @@ operator's own private account, and are redeemed at the end of the testnet.
 
 | Actor | Account | Visibility | Holds |
 |---|---|---|---|
-| Period | PDA of the period | public | the period's root, leaf count and revision |
+| Period | PDA of the period | public | the period's root, leaf count, revision, last slot, claim window and publication block |
 | Nullifier | PDA of a voucher's nullifier | public | that the voucher was claimed |
 | Participant | the operator's private account | private | points per period |
 
 1. **The oracle publishes a period.** It builds a SHA-256 Merkle tree of the period's voucher
-   commitments and signs its root; anyone submits it. The program holds the oracle's Ed25519 public
-   key. A fix replaces the root under the next revision, which the signature covers, so an earlier
-   publication can't be resent to undo it.
+   commitments and signs its root, the slot of the last Bedrock block it took vouchers from, and the
+   claim window; anyone submits it. The program holds the oracle's Ed25519 public key, and reads the
+   LEZ clock program for the block the publication lands in. A fix replaces the root under the next
+   revision, which the signature covers, so an earlier publication can't be resent to undo it.
 2. **The operator claims.** In one privacy-preserving transaction, the participant opens each voucher
    (`Poseidon2(REWARD_VOUCHER, secret)` over BN254, as Bedrock computes it), checks it against the
    period's root, adds a point per voucher to its own state, and sends the period actor only the
@@ -27,31 +28,58 @@ operator's own private account, and are redeemed at the end of the testnet.
 3. **Each voucher is spent once.** The period actor checks the root is current and spends each
    nullifier, a new PDA that refuses a second spend. The nullifier is domain-separated from
    Bedrock's own, so a claim here can't be linked to the Bedrock reward claim.
-4. **Claims have a deadline.** Period k's vouchers can be claimed during periods k + 1 and k + 2
-   (`CLAIM_PERIODS` = 3). Periods are published in order, after they end, so publishing period
-   k + 2 closes period k: no more claims, and no more fixes.
+4. **Claims have a deadline.** A period's vouchers can be claimed from its publication until a
+   period and the grace later, in LEZ blocks: the clock at publication plus
+   `PERIOD_BLOCKS + GRACE_BLOCKS` (120,960 + 17,280, about 16 days at 10 s blocks). A fix restarts
+   the window from the clock at the fix, so every voucher of the fixed tree gets all of it. Once the
+   clock reaches the deadline, anyone can send `Close`: the period reads the clock and closes. A
+   closed period takes no more claims and no more fixes. Claims themselves never read the clock, so
+   a claim's proof doesn't expire with the block; one that lands after the close reverts whole.
 
 ## The oracle
 
-`participation-oracle publish --node <URL> --start-slot <SLOT> --period <N>` reads period N's voucher
-commitments from a Bedrock node and publishes their root. Every Bedrock block header carries its
-leader's voucher commitment, and the ledger adds exactly that one to its vouchers for each block, so
-a period's commitments are those of the canonical blocks in its slots, in slot order.
+Periods are runs of LEZ blocks, where claims are made: period 0 is the first `PERIOD_BLOCKS` from the
+program's launch block, `--start-block`, and each later period the next `PERIOD_BLOCKS`. Once a
+period's blocks are past, the oracle takes every voucher Bedrock has finalized since the previous
+period's: period 0 from the launch slot, `--start-slot`, and each later period from the slot after
+its predecessor's last slot, which the predecessor's publication records. The period's own last slot
+is the node's last irreversible block when the oracle reads it. Bedrock's clock plays no part in
+which period a voucher falls in: the oracle is trusted to select them. A voucher in two periods'
+trees is still claimed once, since its nullifier doesn't depend on the period.
 
-Periods start at the program's launch, `--start-slot`, and last `--period-secs` each (3 minutes by
-default, while under test): period N covers the slots that start in `[N * length, (N + 1) * length)`
-after the start slot, converted with the chain's slot durations, era by era. The oracle reads a
-period only once the node's last irreversible block is at or past its last slot (`--wait` polls until
-then), and checks the blocks it read chain together from the block before the period to the one
-after, so a block the node's stream dropped fails the publication rather than leaving a voucher out.
-`--commitments <FILE>` still publishes from a file of 32-byte commitments instead.
+Every Bedrock block header carries its leader's voucher commitment, and the ledger adds exactly that
+one to its vouchers for each block. The oracle checks the blocks it read chain together from the
+block before them to the one after, so a block the node's stream dropped fails the publication
+rather than leaving a voucher out.
 
-`participation-oracle run --node <URL> --start-slot <SLOT> --key-file <FILE> --payer <ACCOUNT>` runs
-the oracle as a service: every `--interval-secs` (5) it finds the first period not yet published on
-chain, publishes it once it is final, and sends it again if it has not landed after a minute (a second
-first publication of a period is refused on chain, so a resend never publishes twice). It keeps no
-state of its own, so a restart picks up where the chain is. A period with no blocks stops it, since
-the program takes no empty period: it logs that on every check rather than skipping ahead.
+`participation-oracle publish --node <URL> --start-slot <SLOT> --period <N>` reads period N's
+vouchers from a Bedrock node and publishes their root (`--wait` polls until the node has finalized a
+block from the period's first slot). `--commitments <FILE>` publishes from a file of 32-byte
+commitments instead, with `--last-slot`. `--period-blocks` and `--grace-blocks` set the claim
+window, and the period length for `run`; shorter values are for testing.
+
+`participation-oracle run --node <URL> --start-slot <SLOT> --start-block <BLOCK> --key-file <FILE>
+--payer <ACCOUNT>` runs the oracle as a service: every `--interval-secs` (5) it finds the first
+period not yet published on chain, publishes it once the LEZ clock is past its last block, and sends
+it again if it has not landed after a minute (a second first publication of a period is refused on
+chain, so a resend never publishes twice). While it waits, it closes any open period whose deadline
+the clock has reached. It keeps no state of its own, so a restart picks up where the chain is.
+`participation-oracle close --period <K>` sends a close by hand.
+
+## The operator CLI
+
+`participation claim` claims the node's vouchers in every open period. It reads only open periods: a
+cursor in the wallet's home (`participation-cursor`) holds the first period that may still be open
+and the first voucher index that may still be in one, so closed periods are not read again. A period
+is read from the operator's own Bedrock node over the slots its publication covers, and one whose
+blocks don't give its published root fails alone, and the others are still claimed. When a
+batch fails, the wallet reads its nullifier accounts: it records the spent ones and resubmits the
+rest, and stops with an error when none is spent.
+
+An operator with a share s of the stake has about s × 40,320 vouchers a period (two weeks of
+Bedrock blocks at 1 s slots and a slot activation coefficient of 1/30), so about s × 2,520 claims of
+16 to prove within the claim window. At the proving cost below, one laptop keeps up for s up to about
+0.75 if it claims through the window, not only near its end.
 
 [`docs/actors_and_workflow.md`](docs/actors_and_workflow.md) gives each actor's code and every
 workflow; [`docs/implementation_plan.md`](docs/implementation_plan.md) the plan it was built to.
@@ -107,7 +135,7 @@ target/release/prove_bench N
 ## Not yet here
 
 - **Redemption** at the end of the testnet, and the payout it feeds.
-- **The launch slot** is passed to the oracle, not fixed anywhere on chain, and the 3-minute period is
-  for testing.
+- **The launch slot and the period lengths** are passed to the oracle and every operator, not fixed
+  anywhere on chain.
 - **A devnet and an operator CLI**, in place of the referral program's.
 - **The oracle key** is a development key.

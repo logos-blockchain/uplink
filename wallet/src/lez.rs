@@ -8,8 +8,9 @@ use lee::{
     program::Program,
 };
 use participation_core::{
-    MerkleIndex, MerkleNode, Message, Opening, ParticipationState, Period, PeriodState, Points,
-    actors::{nullifier_seed, period_actor, period_seed},
+    MerkleIndex, MerkleNode, Message, Nullifier, Opening, ParticipationState, Period, PeriodState,
+    Points, Spent,
+    actors::{nullifier_actor, nullifier_seed, period_actor, period_seed},
     decode,
     voucher::nullifier,
 };
@@ -19,7 +20,7 @@ use wallet::{
     WalletSequencerClient, account::AccountIdWithPrivacy,
 };
 
-use crate::ClaimBackend;
+use crate::{ClaimBackend, Submitted};
 
 /// Claims into `participant`, a private account the wallet owns, against the program at `program`.
 pub struct LezBackend<'wallet, C: WalletSequencerClient> {
@@ -97,7 +98,7 @@ impl<C: WalletSequencerClient> ClaimBackend for LezBackend<'_, C> {
         root: MerkleNode,
         leaf_count: MerkleIndex,
         openings: &[Opening],
-    ) -> Result<bool> {
+    ) -> Result<Submitted> {
         let message = Message::ProveClaim {
             period,
             root,
@@ -138,28 +139,50 @@ impl<C: WalletSequencerClient> ClaimBackend for LezBackend<'_, C> {
             .await;
         self.wallet.set_fee_params(self.fee_params);
         // Proving runs the public part against the state just read, so a voucher already claimed
-        // makes the program fail here, before anything is sent. Any other error stops the claim: it
-        // must never be taken for a spent voucher.
+        // makes the program fail here, before anything is sent. The claim reads the nullifiers to
+        // tell that from any other failure of the program's.
         let (hash, _) = match sent {
             Ok(sent) => sent,
-            Err(error) if is_program_failure(&error) => return Ok(false),
+            Err(error) if is_program_failure(&error) => {
+                return Ok(Submitted::Failed {
+                    reason: error.to_string(),
+                });
+            }
             Err(error) => return Err(anyhow!("the claim could not be built: {error}")),
         };
         self.wallet.poll_transaction(hash).await?;
-        let landed = self
+        let receipt = self
             .wallet
             .client_owned()
             .get_transaction_receipt(hash)
-            .await?
-            .is_some_and(|receipt| receipt.success);
+            .await?;
         // Landed or reverted, the wallet follows the participant's note and the fee from the chain.
         self.wallet.sync_to_latest_block().await?;
-        Ok(landed)
+        Ok(match receipt {
+            Some(receipt) if receipt.success => Submitted::Landed,
+            Some(_) => Submitted::Failed {
+                reason: format!("transaction {hash} reverted"),
+            },
+            None => Submitted::Unknown,
+        })
+    }
+
+    async fn spent(&mut self, nullifiers: &[Nullifier]) -> Result<Vec<bool>> {
+        let mut spent = Vec::with_capacity(nullifiers.len());
+        for nf in nullifiers {
+            let account = self
+                .wallet
+                .get_account_view(nullifier_actor(self.program, nf))
+                .await?;
+            spent.push(account.is_some_and(|account| {
+                decode::<Spent>(account.data.actor_state(self.program)).is_some()
+            }));
+        }
+        Ok(spent)
     }
 }
 
-/// Whether `error` is the program refusing the batch (a voucher already claimed, or the period's
-/// root replaced), rather than a wallet or network failure.
+/// Whether `error` is the program refusing the batch, rather than a wallet or network failure.
 const fn is_program_failure(error: &ExecutionFailureKind) -> bool {
     matches!(
         error,

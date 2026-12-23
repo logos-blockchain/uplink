@@ -12,15 +12,16 @@ pub mod poseidon2;
 pub mod voucher;
 
 pub const MAX_CLAIM_VOUCHERS: usize = 16;
-/// The periods a period's vouchers can be claimed in: period k's during k + 1 and k + 2.
-///
-/// Periods are published after they end, so k's claims open when k is published and close when
-/// k + `CLAIM_PERIODS` - 1 is.
-pub const CLAIM_PERIODS: Period = 3;
 /// The first period: the only one published without its predecessor.
 pub const FIRST_PERIOD: Period = 0;
+/// A period's LEZ blocks: about 2 weeks at 10 s blocks.
+pub const PERIOD_BLOCKS: Height = 120_960;
+/// How long claims stay open past a period's length: about 2 days of LEZ blocks.
+pub const GRACE_BLOCKS: Height = 17_280;
 
 pub type Period = u32;
+/// A LEZ block ID, as the clock program reads it.
+pub type Height = u64;
 pub type Points = u32;
 pub type Signature = [u8; 64];
 pub type MerkleIndex = u32;
@@ -60,8 +61,7 @@ pub enum Message {
     /// Anyone → period, signed by the oracle key.
     Publish {
         period: Period,
-        root: MerkleNode,
-        leaf_count: MerkleIndex,
+        published: Published,
         signature: Signature,
     },
     /// Wallet → participant, as a private root call.
@@ -83,18 +83,72 @@ pub enum Message {
     /// Period → its predecessor, on its first publication: refused unless the predecessor is
     /// published, so periods are published in order.
     ConfirmPublished { period: Period },
-    /// Period → the period whose claims its first publication closes.
+    /// Anyone → period: closes it once the clock is at its deadline.
     Close { period: Period },
+}
+
+/// What a publication puts on chain for a period, all of it signed by the oracle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Published {
+    pub root: MerkleNode,
+    pub leaf_count: MerkleIndex,
+    /// The slot of the last Bedrock block the tree takes vouchers from: the next period's start
+    /// after it.
+    pub last_slot: u64,
+    /// How many LEZ blocks claims stay open from the publication.
+    pub window: Height,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PeriodState {
     pub period: Period,
     pub revision: Revision,
-    pub root: MerkleNode,
-    pub leaf_count: MerkleIndex,
-    /// Set when the period `CLAIM_PERIODS` - 1 later is first published: no more claims or fixes.
+    pub published: Published,
+    /// The clock when the current revision was published: `None` only until the clock answers,
+    /// within the publishing transaction.
+    pub published_at: Option<Height>,
+    /// No more claims or fixes.
     pub closed: bool,
+}
+
+impl PeriodState {
+    /// The block from which the period may be closed.
+    #[must_use]
+    pub fn closes_at(&self) -> Option<Height> {
+        self.published_at?.checked_add(self.published.window)
+    }
+}
+
+/// How LEZ blocks are cut into periods from the program's launch, and how long claims stay open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Periods {
+    pub period_blocks: Height,
+    pub grace_blocks: Height,
+}
+
+impl Periods {
+    pub const DEFAULT: Self = Self {
+        period_blocks: PERIOD_BLOCKS,
+        grace_blocks: GRACE_BLOCKS,
+    };
+
+    /// The blocks from the launch to `period`'s first.
+    #[must_use]
+    pub fn start_height(&self, period: Period) -> Option<Height> {
+        u64::from(period.checked_sub(FIRST_PERIOD)?).checked_mul(self.period_blocks)
+    }
+
+    /// The blocks from the launch to the block after `period`'s last.
+    #[must_use]
+    pub fn end_height(&self, period: Period) -> Option<Height> {
+        self.start_height(period)?.checked_add(self.period_blocks)
+    }
+
+    /// How long claims stay open from a publication: a period and the grace.
+    #[must_use]
+    pub const fn window(&self) -> Option<Height> {
+        self.period_blocks.checked_add(self.grace_blocks)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -122,15 +176,6 @@ pub fn encode<T: BorshSerialize>(value: &T) -> Vec<u8> {
 #[must_use]
 pub fn predecessor(period: Period) -> Option<Period> {
     (period > FIRST_PERIOD).then(|| period.saturating_sub(1))
-}
-
-/// The period whose claims `period`'s first publication closes, if any.
-#[must_use]
-pub fn closed_by(period: Period) -> Option<Period> {
-    let back = CLAIM_PERIODS.saturating_sub(1);
-    period
-        .checked_sub(FIRST_PERIOD.saturating_add(back))
-        .map(|offset| offset.saturating_add(FIRST_PERIOD))
 }
 
 #[must_use]
@@ -165,8 +210,12 @@ mod tests {
             (
                 Message::Publish {
                     period: 3,
-                    root: [7; 32],
-                    leaf_count: 10,
+                    published: Published {
+                        root: [7; 32],
+                        leaf_count: 10,
+                        last_slot: 500,
+                        window: 600,
+                    },
                     signature: [4; 64],
                 },
                 layout(
@@ -175,6 +224,8 @@ mod tests {
                         &3_u32.to_le_bytes(),
                         &[7; 32],
                         &10_u32.to_le_bytes(),
+                        &500_u64.to_le_bytes(),
+                        &600_u64.to_le_bytes(),
                         &[4; 64],
                     ],
                 ),
@@ -279,13 +330,47 @@ mod tests {
     }
 
     #[test]
-    fn periods_follow_their_predecessor_and_close_the_one_two_back() {
+    fn periods_follow_their_predecessor() {
         assert_eq!(predecessor(FIRST_PERIOD), None);
         assert_eq!(predecessor(1), Some(0));
         assert_eq!(predecessor(7), Some(6));
-        assert_eq!(closed_by(0), None);
-        assert_eq!(closed_by(1), None);
-        assert_eq!(closed_by(2), Some(0));
-        assert_eq!(closed_by(7), Some(5));
+    }
+
+    #[test]
+    fn periods_are_runs_of_blocks_and_stay_open_a_period_and_the_grace() {
+        let periods = Periods {
+            period_blocks: 10,
+            grace_blocks: 2,
+        };
+        assert_eq!(periods.start_height(0), Some(0));
+        assert_eq!(periods.end_height(0), Some(10));
+        assert_eq!(periods.start_height(3), Some(30));
+        assert_eq!(periods.end_height(3), Some(40));
+        assert_eq!(periods.window(), Some(12));
+        assert_eq!(
+            Periods::DEFAULT.window(),
+            Some(PERIOD_BLOCKS + GRACE_BLOCKS)
+        );
+    }
+
+    #[test]
+    fn a_period_closes_its_window_after_its_publication() {
+        let mut state = PeriodState {
+            period: 3,
+            revision: 0,
+            published: Published {
+                root: [7; 32],
+                leaf_count: 10,
+                last_slot: 500,
+                window: 12,
+            },
+            published_at: None,
+            closed: false,
+        };
+        assert_eq!(state.closes_at(), None);
+        state.published_at = Some(41);
+        assert_eq!(state.closes_at(), Some(53));
+        state.published_at = Some(Height::MAX);
+        assert_eq!(state.closes_at(), None);
     }
 }

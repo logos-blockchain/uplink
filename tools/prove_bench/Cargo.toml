@@ -10,7 +10,6 @@ workspace = true
 
 [dependencies]
 borsh.workspace = true
-ed25519-dalek.workspace = true
 lee = { workspace = true, features = ["prove", "test-signer"] }
 lee_core.workspace = true
 participation_core.workspace = true

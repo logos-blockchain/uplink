@@ -82,8 +82,8 @@ services:
     restart: unless-stopped
     networks: { devnet: { ipv4_address: 172.28.0.20 } }
 
-  # Publishes each period's vouchers from node-0's finalized blocks. Waits for `just devnet up` to
-  # deploy the program and record its launch slot.
+  # Publishes each period's vouchers from node-0's finalized blocks, and closes periods past their
+  # deadline. Waits for `just devnet up` to deploy the program and record its launch.
   oracle:
     image: participation-devnet/oracle
     build:
@@ -92,16 +92,20 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        until [ -s /state/program ] && [ -s /state/start_slot ] && [ -s /state/oracle_payer ]; do
+        until [ -s /state/program ] && [ -s /state/start_slot ] && [ -s /state/start_block ] \
+          && [ -s /state/oracle_payer ]; do
           echo "waiting for the devnet's deployment"; sleep 5
         done
         exec participation-oracle --program "$$(cat /state/program)" run \
           --node http://172.28.0.10:18080 --start-slot "$$(cat /state/start_slot)" \
-          --period-secs "$${PERIOD_SECS}" --key-file /state/oracle.key \
+          --start-block "$$(cat /state/start_block)" \
+          --period-blocks "$${PERIOD_BLOCKS}" --grace-blocks "$${GRACE_BLOCKS}" \
+          --key-file /state/oracle.key \
           --payer "$$(cat /state/oracle_payer)"
     environment:
       LEE_WALLET_HOME_DIR: /wallet
-      PERIOD_SECS: ${PERIOD_SECS:-60}
+      PERIOD_BLOCKS: ${PERIOD_BLOCKS:-12}
+      GRACE_BLOCKS: ${GRACE_BLOCKS:-6}
     volumes:
       - ./state:/state:ro
       - ./state/wallets/oracle:/wallet

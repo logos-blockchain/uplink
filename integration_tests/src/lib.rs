@@ -6,10 +6,10 @@ use ed25519_dalek::SigningKey;
 use lee::AccountId;
 pub use lez_integration_tests::{TestContext, new_account, wait_for_inclusion};
 use participation_core::{
-    MerkleIndex, Opening, Period, VoucherCm, VoucherSecret, merkle::MerkleTree,
+    Height, MerkleIndex, Opening, Period, VoucherCm, VoucherSecret, merkle::MerkleTree,
     voucher::voucher_commitment,
 };
-use participation_oracle::{Publishing, publish};
+use participation_oracle::{Publishing, close, lez_block, period_state, publish, published};
 use participation_wallet::{
     ClaimReport, ClaimedRecord, claim,
     lez::{FeePayer, LezBackend},
@@ -18,6 +18,8 @@ use wallet::{FeeParams, program_facades::program_loader::ProgramLoader};
 
 /// The development oracle key's seed, matching `ORACLE_PUBLIC_KEY`.
 pub const ORACLE_SEED: [u8; 32] = [1; 32];
+/// A short claim window for tests that publish their own, in LEZ blocks.
+pub const TEST_WINDOW: Height = 2;
 
 /// A private participant account and who pays its claims.
 #[derive(Clone, Copy, Debug)]
@@ -92,8 +94,8 @@ pub fn openings(
         .collect()
 }
 
-/// Publishes `tree` as `period`'s first root or a fix, paid by the first funded public account, and
-/// waits for it.
+/// Publishes `tree` as `period`'s first root or a fix, open [`TEST_WINDOW`] blocks, paid by the
+/// first funded public account, and waits for it.
 pub async fn publish_period(
     ctx: &TestContext,
     program: AccountId,
@@ -107,11 +109,26 @@ pub async fn publish_period(
         program,
         &SigningKey::from_bytes(&ORACLE_SEED),
         period,
-        tree,
+        published(tree, 0, TEST_WINDOW),
         publishing,
         payer,
     )
     .await?;
+    wait_for_inclusion(ctx, hash).await
+}
+
+/// Waits for the clock to reach `period`'s deadline, then closes it, paid by the first funded
+/// public account.
+pub async fn close_period(ctx: &TestContext, program: AccountId, period: Period) -> Result<()> {
+    let closes_at = period_state(ctx.wallet(), program, period)
+        .await?
+        .and_then(|state| state.closes_at())
+        .context("the period should be published")?;
+    while lez_block(ctx.wallet()).await? < closes_at {
+        tokio::time::sleep(core::time::Duration::from_secs(1)).await;
+    }
+    let payer = ctx.existing_public_accounts()[0];
+    let hash = close(ctx.wallet(), program, period, payer).await?;
     wait_for_inclusion(ctx, hash).await
 }
 

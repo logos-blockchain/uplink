@@ -9,8 +9,8 @@ use anyhow::{Context as _, Result};
 use lee::AccountId;
 use participation_core::{Period, voucher::voucher_commitment};
 use participation_integration_tests::{
-    Participant, TestContext, claim_into, deploy, new_account, openings, publish_period, secrets,
-    tree,
+    Participant, TestContext, claim_into, close_period, deploy, new_account, openings,
+    publish_period, secrets, tree,
 };
 use participation_oracle::Publishing;
 use participation_wallet::{
@@ -385,9 +385,9 @@ async fn lez_funded_private(ctx: &mut TestContext) -> Result<AccountId> {
     lez_integration_tests::funded_private_account(ctx, 10_000_000).await
 }
 
-// Period k's claims close when period k + 2 is published; the wallet stops before proving.
+// Once a period's deadline passes, anyone may close it; the wallet stops before proving.
 #[test]
-async fn claims_close_two_periods_later() -> Result<()> {
+async fn a_closed_period_refuses_claims() -> Result<()> {
     let Setup {
         mut ctx,
         program,
@@ -404,6 +404,7 @@ async fn claims_close_two_periods_later() -> Result<()> {
         format!("{:#}", skipped.unwrap_err()).contains("must be published before"),
         "publishing must not skip a period"
     );
+    close_period(&ctx, program, PERIOD).await?;
     let alice = new_account(&mut ctx, true, None).await?;
 
     let late = claim_into(

@@ -5,7 +5,8 @@
 //! proposes. The index is a counter, bumped for each proposal, failed ones included, so it isn't
 //! known from the chain. But a node can't have issued more vouchers than the chain has blocks, plus
 //! the ones it burnt on proposals that didn't make it: deriving every index below the chain's
-//! height plus [`LOOKAHEAD`] finds them all, with no index stored.
+//! height plus [`LOOKAHEAD`] finds them all. Indices grow with the chain, so a caller whose
+//! vouchers below some index are all in closed periods can start deriving there.
 
 use std::{collections::BTreeMap, fmt, ops::Range, str::FromStr};
 
@@ -34,6 +35,13 @@ impl MasterKey {
         VoucherSecret(bytes)
     }
 
+    /// The key's first voucher commitment: names the key without giving it away.
+    #[must_use]
+    pub fn id(&self) -> VoucherCm {
+        voucher_commitment(&self.secret(0))
+            .expect("a digest is a canonical field element, so its commitment exists")
+    }
+
     /// The commitments of the vouchers at `indices`, with their secrets.
     #[must_use]
     pub fn derive(&self, indices: Range<u64>) -> Vouchers {
@@ -42,16 +50,16 @@ impl MasterKey {
                 let secret = self.secret(index);
                 let cm = voucher_commitment(&secret)
                     .expect("a digest is a canonical field element, so its commitment exists");
-                (cm, secret)
+                (cm, (index, secret))
             })
             .collect();
         Vouchers { by_cm }
     }
 
-    /// Every voucher the node can have issued on a chain `height` blocks high.
+    /// Every voucher from index `from` the node can have issued on a chain `height` blocks high.
     #[must_use]
-    pub fn derive_for_height(&self, height: u64) -> Vouchers {
-        self.derive(0..height.saturating_add(LOOKAHEAD))
+    pub fn derive_for_height(&self, from: u64, height: u64) -> Vouchers {
+        self.derive(from..height.saturating_add(LOOKAHEAD))
     }
 }
 
@@ -88,13 +96,19 @@ impl FromStr for MasterKey {
 /// Derived vouchers, looked up by commitment.
 #[derive(Debug, Default)]
 pub struct Vouchers {
-    by_cm: BTreeMap<VoucherCm, VoucherSecret>,
+    by_cm: BTreeMap<VoucherCm, (u64, VoucherSecret)>,
 }
 
 impl Vouchers {
     #[must_use]
     pub fn secret(&self, cm: &VoucherCm) -> Option<&VoucherSecret> {
-        self.by_cm.get(cm)
+        self.by_cm.get(cm).map(|(_, secret)| secret)
+    }
+
+    /// The index the voucher of `cm` was derived at.
+    #[must_use]
+    pub fn index_of(&self, cm: &VoucherCm) -> Option<u64> {
+        self.by_cm.get(cm).map(|(index, _)| *index)
     }
 
     /// The leaves of a period's `leaves` that are these vouchers, with their secrets.
@@ -173,10 +187,16 @@ mod tests {
         let theirs = voucher_commitment(&other.secret(3)).unwrap();
         let leaves = [theirs, mine[0], theirs, mine[1]];
 
-        let found = key.derive_for_height(5).find_in(&leaves);
+        let found = key.derive_for_height(0, 5).find_in(&leaves);
         assert_eq!(found, [(1, key.secret(3)), (3, key.secret(9))]);
+        assert_eq!(key.derive_for_height(0, 5).index_of(&mine[1]), Some(9));
         // Past the height and the lookahead, an index isn't derived.
         let far = voucher_commitment(&key.secret(5 + LOOKAHEAD)).unwrap();
-        assert!(key.derive_for_height(5).find_in(&[far]).is_empty());
+        assert!(key.derive_for_height(0, 5).find_in(&[far]).is_empty());
+        // Nor below where derivation starts.
+        assert_eq!(
+            key.derive_for_height(4, 5).find_in(&leaves),
+            [(3, key.secret(9))]
+        );
     }
 }

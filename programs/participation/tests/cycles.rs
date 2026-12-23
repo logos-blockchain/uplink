@@ -22,8 +22,8 @@ use lee_core::{
     to_frame,
 };
 use participation_core::{
-    MAX_CLAIM_VOUCHERS, MerkleIndex, Message, Nullifier, Opening, PeriodState, VoucherCm,
-    VoucherSecret,
+    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Message, Nullifier, Opening, PeriodState,
+    Published, VoucherCm, VoucherSecret,
     actors::{nullifier_actor, period_actor},
     encode,
     merkle::MerkleTree,
@@ -38,9 +38,10 @@ const CYCLE_BUDGET: u64 = 32 * 1024 * 1024;
 /// A full claim must fit in this share of the budget, leaving room for the transaction's own
 /// execution and for the real, costlier voucher opening.
 const CLAIM_SHARE_OF_BUDGET: u64 = 4;
-/// 2^20 leaves: about a million blocks in one period.
+/// 2^20 leaves: far more than a period's blocks, so the paths are longer than any real one.
 const TREE_LEAVES: u32 = 1 << 20;
 const PERIOD: u32 = 3;
+
 /// CPU proving time per proved cycle, measured by proving a one-voucher claim for real
 /// (`tools/prove_bench`) on an i7-1270P: 652 s for about 2.36M proved cycles. LEZ's own benchmark
 /// gives about 50 µs on an Apple M5 Pro; scale by the machine that will prove.
@@ -57,6 +58,15 @@ struct Cost {
 impl Cost {
     const fn prove_seconds(&self) -> u64 {
         self.proved * PROVE_MICROS_PER_CYCLE / 1_000_000
+    }
+}
+
+const fn published(root: MerkleNode) -> Published {
+    Published {
+        root,
+        leaf_count: TREE_LEAVES,
+        last_slot: 1_000,
+        window: 2_000,
     }
 }
 
@@ -171,8 +181,8 @@ fn period_claim_cycles(count: usize, root: [u8; 32]) -> u64 {
     let state = PeriodState {
         period: PERIOD,
         revision: 0,
-        root,
-        leaf_count: TREE_LEAVES,
+        published: published(root),
+        published_at: Some(2_000),
         closed: false,
     };
     let message = Message::Claim {
@@ -238,16 +248,14 @@ fn a_publication_fits_the_budget() {
         program: program_id(),
         period: PERIOD,
         revision: 0,
-        root,
-        leaf_count: TREE_LEAVES,
+        published: published(root),
     };
     let signature = SigningKey::from_bytes(&[1; 32])
         .sign(&publication_message(&publication))
         .to_bytes();
     let message = Message::Publish {
         period: PERIOD,
-        root,
-        leaf_count: TREE_LEAVES,
+        published: published(root),
         signature,
     };
     let publish = cycles(&deliver(

@@ -1,28 +1,36 @@
-//! The oracle as a service: publishes each period from a Bedrock node's blocks once it is final.
+//! The oracle as a service: publishes each period, and closes the periods whose deadline has
+//! passed.
+//!
+//! A period is published once its LEZ blocks are past, from the vouchers a Bedrock node has
+//! finalized since the previous period's.
 //!
 //! The service keeps no state of its own. It finds the first period not yet published on chain
 //! (periods are published in order, so the published ones are always `FIRST_PERIOD..next`), waits
-//! for that period's slots to be final, and publishes it. A publication that does not show up on
-//! chain is sent again after [`RESEND_AFTER`]; a second first publication of a period is refused on
-//! chain, so resending never publishes twice. Restarted, it picks up where the chain is.
+//! for the LEZ clock to pass the period's last block, and publishes it. While it waits, it closes
+//! any open period whose deadline the clock has reached. Anything sent that does not show up on
+//! chain is sent again after [`RESEND_AFTER`]; a second first publication or close of a period is
+//! refused on chain, so resending never does either twice. Restarted, it picks up where the chain
+//! is.
 
-use core::{future::Future, ops::Range, time::Duration};
+use core::{future::Future, time::Duration};
 use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use common::HashType;
 use ed25519_dalek::SigningKey;
 use lee::AccountId;
-use participation_core::{FIRST_PERIOD, Period, merkle::MerkleTree};
+use participation_core::{
+    FIRST_PERIOD, Height, Period, PeriodState, merkle::MerkleTree, predecessor,
+};
 use wallet::{WalletCore, WalletSequencerClient};
 
 use crate::{
     Publishing,
-    bedrock::{BedrockNode, PeriodVouchers, Schedule},
-    period_state, publish,
+    bedrock::{BedrockNode, Schedule},
+    close, lez_block, period_state, publish, published,
 };
 
-/// How long a sent publication may stay off chain before the service sends it again.
+/// How long something sent may stay off chain before the service sends it again.
 pub const RESEND_AFTER: Duration = Duration::from_mins(1);
 
 /// What one step of the service did.
@@ -31,20 +39,23 @@ pub enum Step {
     /// Sent `period`'s first publication.
     Sent {
         period: Period,
-        slots: Range<u64>,
+        first_slot: u64,
+        last_slot: u64,
         vouchers: u32,
         hash: HashType,
     },
-    /// `period`'s publication was sent and is not on chain yet.
+    /// Sent a close of `period`, whose deadline the clock has reached.
+    Closing { period: Period, hash: HashType },
+    /// What was sent for `period` is not on chain yet.
     Unconfirmed { period: Period },
-    /// `period`'s last slot is not final yet.
-    Pending {
+    /// The clock is at `now`, before `period`'s end.
+    Running {
         period: Period,
-        last_slot: u64,
-        lib_slot: u64,
+        now: Height,
+        end: Height,
     },
-    /// `period` has no blocks, and the program takes no empty period, so publishing stops here.
-    Empty { period: Period, slots: Range<u64> },
+    /// The node has finalized nothing from `first_slot` yet.
+    Unfinalized { period: Period, first_slot: u64 },
 }
 
 impl core::fmt::Display for Step {
@@ -52,29 +63,30 @@ impl core::fmt::Display for Step {
         match self {
             Self::Sent {
                 period,
-                slots,
+                first_slot,
+                last_slot,
                 vouchers,
                 hash,
             } => write!(
                 f,
-                "period {period}: sent {vouchers} vouchers from slots {slots:?} in {hash}"
+                "period {period}: sent {vouchers} vouchers from slots {first_slot}..={last_slot} \
+                 in {hash}"
             ),
-            Self::Unconfirmed { period } => {
-                write!(f, "period {period}: waiting for the publication to land")
+            Self::Closing { period, hash } => {
+                write!(f, "period {period}: past its deadline, closing in {hash}")
             }
-            Self::Pending {
-                period,
-                last_slot,
-                lib_slot,
-            } => write!(
+            Self::Unconfirmed { period } => {
+                write!(f, "period {period}: waiting for what was sent to land")
+            }
+            Self::Running { period, now, end } => {
+                write!(
+                    f,
+                    "period {period}: runs to block {end}, the clock is at {now}"
+                )
+            }
+            Self::Unfinalized { period, first_slot } => write!(
                 f,
-                "period {period}: waiting for slot {last_slot} to be final (last irreversible: \
-                 {lib_slot})"
-            ),
-            Self::Empty { period, slots } => write!(
-                f,
-                "period {period}: no blocks in slots {slots:?}, and the program takes no empty \
-                 period: publishing is stuck here"
+                "period {period}: the node has finalized nothing from slot {first_slot}"
             ),
         }
     }
@@ -90,11 +102,27 @@ pub struct Service<'wallet, C: WalletSequencerClient> {
     pub schedule: Schedule,
 }
 
-/// Where the service is: the first period it has not seen published, and its last send.
+/// What the service last sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sent {
+    Publication(Period),
+    Close(Period),
+}
+
+/// Where the service is: the first period it has not seen published, the first that may still be
+/// open, and its last send.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cursor {
     next: Option<Period>,
-    sent: Option<(Period, Instant)>,
+    open_from: Option<Period>,
+    sent: Option<(Sent, Instant)>,
+}
+
+impl Cursor {
+    fn sent_recently(&self, sent: Sent) -> bool {
+        self.sent
+            .is_some_and(|(last, at)| last == sent && at.elapsed() < RESEND_AFTER)
+    }
 }
 
 impl<C: WalletSequencerClient> Service<'_, C> {
@@ -107,46 +135,92 @@ impl<C: WalletSequencerClient> Service<'_, C> {
         }
     }
 
-    /// Moves the next unpublished period along as far as it can go now.
+    /// Publishes the next unpublished period if its blocks are past, or else closes an overdue one.
     pub async fn step(&self, cursor: &mut Cursor) -> Result<Step> {
         let period = self.next_period(cursor).await?;
-        if let Some((sent, at)) = cursor.sent
-            && sent == period
-            && at.elapsed() < RESEND_AFTER
-        {
+        if cursor.sent_recently(Sent::Publication(period)) {
             return Ok(Step::Unconfirmed { period });
         }
-        let (slots, vouchers) = match self.node.period_vouchers(&self.schedule, period).await? {
-            PeriodVouchers::Pending { slots, lib_slot } => {
-                return Ok(Step::Pending {
-                    period,
-                    last_slot: slots.end.saturating_sub(1),
-                    lib_slot,
-                });
-            }
-            PeriodVouchers::Final { slots, vouchers } if vouchers.is_empty() => {
-                return Ok(Step::Empty { period, slots });
-            }
-            PeriodVouchers::Final { slots, vouchers } => (slots, vouchers),
+        let now = lez_block(self.wallet).await?;
+        let end = self
+            .schedule
+            .end_block(period)
+            .context("the period ends out of range")?;
+        if now < end {
+            return Ok(self
+                .close_overdue(cursor, period, now)
+                .await?
+                .unwrap_or(Step::Running { period, now, end }));
+        }
+        let previous = match predecessor(period) {
+            Some(previous) => period_state(self.wallet, self.program, previous).await?,
+            None => None,
         };
-        let tree = MerkleTree::build(&vouchers);
+        let first_slot = self.schedule.first_slot(period, previous.as_ref())?;
+        let Some(found) = self.node.finalized_vouchers(first_slot).await? else {
+            return Ok(self
+                .close_overdue(cursor, period, now)
+                .await?
+                .unwrap_or(Step::Unfinalized { period, first_slot }));
+        };
+        let window = self
+            .schedule
+            .periods
+            .window()
+            .context("the claim window is out of range")?;
+        let tree = MerkleTree::build(&found.vouchers);
         let (hash, _revision) = publish(
             self.wallet,
             self.program,
             &self.key,
             period,
-            &tree,
+            published(&tree, found.last_slot, window),
             Publishing::First,
             self.payer,
         )
         .await?;
-        cursor.sent = Some((period, Instant::now()));
+        cursor.sent = Some((Sent::Publication(period), Instant::now()));
         Ok(Step::Sent {
             period,
-            slots,
+            first_slot,
+            last_slot: found.last_slot,
             vouchers: tree.leaf_count(),
             hash,
         })
+    }
+
+    /// Sends a close of the oldest open period before `next` whose deadline the clock, at `now`,
+    /// has reached.
+    async fn close_overdue(
+        &self,
+        cursor: &mut Cursor,
+        next: Period,
+        now: Height,
+    ) -> Result<Option<Step>> {
+        let mut period = cursor.open_from.unwrap_or(FIRST_PERIOD);
+        let mut all_closed = true;
+        while period < next {
+            let state = self.published_state(period).await?;
+            if !state.closed {
+                if all_closed {
+                    cursor.open_from = Some(period);
+                    all_closed = false;
+                }
+                if state.closes_at().is_some_and(|closes_at| now >= closes_at) {
+                    if cursor.sent_recently(Sent::Close(period)) {
+                        return Ok(Some(Step::Unconfirmed { period }));
+                    }
+                    let hash = close(self.wallet, self.program, period, self.payer).await?;
+                    cursor.sent = Some((Sent::Close(period), Instant::now()));
+                    return Ok(Some(Step::Closing { period, hash }));
+                }
+            }
+            period = period.checked_add(1).context("period overflow")?;
+        }
+        if all_closed {
+            cursor.open_from = Some(next);
+        }
+        Ok(None)
     }
 
     /// The first period not published on chain, found by search the first time and followed from
@@ -167,6 +241,12 @@ impl<C: WalletSequencerClient> Service<'_, C> {
         Ok(period_state(self.wallet, self.program, period)
             .await?
             .is_some())
+    }
+
+    async fn published_state(&self, period: Period) -> Result<PeriodState> {
+        period_state(self.wallet, self.program, period)
+            .await?
+            .with_context(|| format!("period {period} is not published"))
     }
 }
 
@@ -228,9 +308,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_search_reads_few_periods() {
-        // A day of three-minute periods.
-        let (found, reads) = search(480).await;
-        assert_eq!(found, 480);
+        // Twenty years of two-week periods.
+        let (found, reads) = search(520).await;
+        assert_eq!(found, 520);
         assert!(reads <= 20, "{reads} reads");
     }
 

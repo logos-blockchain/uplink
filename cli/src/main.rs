@@ -7,25 +7,28 @@
 //! `participation`: a node operator's side of the participation program, over a LEZ wallet.
 //!
 //! The wallet is loaded the way the LEZ `wallet` binary loads it (`LEE_WALLET_HOME_DIR`). The
-//! operator's vouchers are found from their node's voucher master key: each published period's
-//! vouchers are read from a Bedrock node's finalized blocks, checked against the root the oracle
-//! published, and matched against the vouchers the key derives.
+//! operator's vouchers are found from their node's voucher master key: each open period's vouchers
+//! are read from a Bedrock node's finalized blocks, checked against the root the oracle published,
+//! and matched against the vouchers the key derives. A cursor in the wallet's home remembers the
+//! first period that may still be open and the first voucher index that may still be in one, so
+//! closed periods are never read again.
 
-use core::time::Duration;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, ensure};
 use clap::{Parser, Subcommand};
 use lee::AccountId;
-use participation_core::{FIRST_PERIOD, Opening, Period, PeriodState, merkle::MerkleTree};
+use participation_core::{Opening, PeriodState, merkle::MerkleTree, predecessor};
 use participation_oracle::{
-    bedrock::{BedrockNode, PeriodVouchers, Schedule},
+    bedrock::{BedrockNode, first_slot},
     period_state,
+    service::first_unpublished,
 };
 use participation_wallet::{
     ClaimedRecord, PeriodClosed, claim,
+    cursor::{Cursor, CursorFile},
     lez::{FeePayer, LezBackend, points},
-    vouchers::MasterKey,
+    vouchers::{MasterKey, Vouchers},
 };
 use url::Url;
 use wallet::{FeeParams, WalletCore, WalletSequencerClient};
@@ -44,7 +47,7 @@ struct Args {
 enum Command {
     /// Create a private participant account in the wallet, and print its id.
     NewParticipant,
-    /// Each published period: whether it is open, and how many of its vouchers are the node's.
+    /// Each open period: its deadline, and how many of its vouchers are the node's.
     Vouchers(Source),
     /// Claim every voucher of the node's in the periods still open.
     Claim {
@@ -78,20 +81,27 @@ struct Source {
     /// Bedrock node whose finalized blocks hold the periods' vouchers.
     #[arg(long, env = "BEDROCK_NODE")]
     node: Url,
-    /// The slot the first period starts at: the program's launch.
+    /// The Bedrock slot the first period's vouchers start at: the program's launch.
     #[arg(long, env = "PARTICIPATION_START_SLOT")]
     start_slot: u64,
-    /// How long a period lasts, in seconds.
-    #[arg(long, env = "PARTICIPATION_PERIOD_SECS", default_value_t = participation_oracle::bedrock::DEFAULT_PERIOD_LENGTH.as_secs())]
-    period_secs: u64,
+    /// Where claims resume. Defaults to `participation-cursor` in the wallet's home.
+    #[arg(long)]
+    cursor: Option<PathBuf>,
 }
 
-/// A published period, its vouchers from the node, and those of them that are the node's.
+/// An open period, and its vouchers from the node that are the node's, or why they couldn't be
+/// read.
 struct Found {
     state: PeriodState,
+    opened: Result<Opened>,
+}
+
+struct Opened {
     tree: MerkleTree,
     leaves: usize,
     openings: Vec<Opening>,
+    /// The lowest index the key derived any of them at.
+    lowest_index: Option<u64>,
 }
 
 #[tokio::main]
@@ -106,13 +116,20 @@ async fn main() -> Result<()> {
         }
         Command::Vouchers(source) => {
             for found in find(&wallet, args.program, &source).await? {
-                println!(
-                    "period {}: {}, {} of {} vouchers are this node's",
-                    found.state.period,
-                    if found.state.closed { "closed" } else { "open" },
-                    found.openings.len(),
-                    found.leaves
-                );
+                let state = &found.state;
+                match &found.opened {
+                    Ok(opened) => println!(
+                        "period {}: open, may close from block {}, {} of {} vouchers are this \
+                         node's",
+                        state.period,
+                        state
+                            .closes_at()
+                            .map_or_else(|| "?".to_owned(), |block| block.to_string()),
+                        opened.openings.len(),
+                        opened.leaves
+                    ),
+                    Err(error) => println!("period {}: {error:#}", state.period),
+                }
             }
         }
         Command::Claim {
@@ -135,21 +152,28 @@ async fn main() -> Result<()> {
                 fee_params: FeeParams::default(),
             };
             // Oldest first, as the oldest closes first. A period that fails doesn't stop the
-            // later ones: claims close two periods on, so a period can close between reading its
-            // state and claiming it, and the next period is still worth claiming.
+            // later ones.
             let mut failed = Vec::new();
             for found in periods {
                 let period = found.state.period;
-                if found.state.closed || found.openings.is_empty() {
+                let opened = match found.opened {
+                    Ok(opened) => opened,
+                    Err(error) => {
+                        eprintln!("period {period}: {error:#}");
+                        failed.push(period);
+                        continue;
+                    }
+                };
+                if opened.openings.is_empty() {
                     continue;
                 }
                 let claimed = claim(
                     &mut backend,
                     &mut record,
                     period,
-                    found.tree.root(),
-                    found.tree.leaf_count(),
-                    found.openings,
+                    opened.tree.root(),
+                    opened.tree.leaf_count(),
+                    opened.openings,
                 )
                 .await;
                 match claimed {
@@ -186,7 +210,8 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Every published period, with the node's vouchers in it.
+/// Every open period, oldest first, with the node's vouchers in it; and the cursor moved past the
+/// periods found closed.
 async fn find(
     wallet: &WalletCore<impl WalletSequencerClient>,
     program: AccountId,
@@ -195,49 +220,92 @@ async fn find(
     let text = std::fs::read_to_string(&source.voucher_key_file)
         .with_context(|| format!("failed to read {}", source.voucher_key_file.display()))?;
     let key: MasterKey = text.parse()?;
-    let node = BedrockNode::new(source.node.clone());
-    let schedule = Schedule {
-        start_slot: source.start_slot,
-        length: Duration::from_secs(source.period_secs),
+    let cursor_path = match &source.cursor {
+        Some(path) => path.clone(),
+        None => wallet_home()?.join("participation-cursor"),
     };
-    let mine = key.derive_for_height(node.height().await?);
+    let mut cursor_file = CursorFile::open(&cursor_path, program, key.id())?;
+    let cursor = cursor_file.cursor();
+    let node = BedrockNode::new(source.node.clone());
+    let mine = key.derive_for_height(cursor.voucher_from, node.height().await?);
 
+    let next = first_unpublished(|period| async move {
+        Ok(period_state(wallet, program, period).await?.is_some())
+    })
+    .await?;
     let mut found = Vec::new();
-    let mut period: Period = FIRST_PERIOD;
-    while let Some(state) = period_state(wallet, program, period).await? {
-        let PeriodVouchers::Final { vouchers, .. } =
-            node.period_vouchers(&schedule, period).await?
-        else {
-            anyhow::bail!("period {period} is published but the node has not finalized it yet");
-        };
-        let tree = MerkleTree::build(&vouchers);
-        // The node's blocks must give the root the oracle published, or the paths won't verify.
-        ensure!(
-            (tree.root(), tree.leaf_count()) == (state.root, state.leaf_count),
-            "period {period}'s published root is not the one the node's blocks give: check \
-             --start-slot and --period-secs"
-        );
-        let openings = mine
-            .find_in(&vouchers)
-            .into_iter()
-            .map(|(index, secret)| Opening {
-                secret,
-                path: tree.path(index),
-            })
-            .collect();
-        found.push(Found {
-            state,
-            tree,
-            leaves: vouchers.len(),
-            openings,
-        });
+    let mut open_from = None;
+    let mut period = cursor.open_from;
+    while period < next {
+        let state = period_state(wallet, program, period)
+            .await?
+            .with_context(|| format!("period {period} is not published"))?;
+        if !state.closed {
+            open_from.get_or_insert(period);
+            let opened = open(wallet, program, &node, source.start_slot, &mine, &state).await;
+            found.push(Found { state, opened });
+        }
         period = period.checked_add(1).context("period overflow")?;
     }
+    let voucher_from = found
+        .iter()
+        .filter_map(|found| found.opened.as_ref().ok()?.lowest_index)
+        .min()
+        .unwrap_or(cursor.voucher_from);
+    cursor_file.save(Cursor {
+        open_from: open_from.unwrap_or(next),
+        voucher_from,
+    })?;
     Ok(found)
+}
+
+/// `state`'s period read from the node: its blocks from its predecessor's last to its own, which
+/// must give the root the oracle published; and those of its vouchers `mine` opens.
+async fn open(
+    wallet: &WalletCore<impl WalletSequencerClient>,
+    program: AccountId,
+    node: &BedrockNode,
+    launch_slot: u64,
+    mine: &Vouchers,
+    state: &PeriodState,
+) -> Result<Opened> {
+    let period = state.period;
+    let previous = match predecessor(period) {
+        Some(previous) => period_state(wallet, program, previous).await?,
+        None => None,
+    };
+    let first_slot = first_slot(launch_slot, period, previous.as_ref())?;
+    let vouchers = node
+        .published_vouchers(first_slot, state.published.last_slot)
+        .await?;
+    let tree = MerkleTree::build(&vouchers);
+    // The node's blocks must give the root the oracle published, or the paths won't verify.
+    ensure!(
+        (tree.root(), tree.leaf_count()) == (state.published.root, state.published.leaf_count),
+        "the published root is not the one the node's blocks give: check --start-slot"
+    );
+    let found = mine.find_in(&vouchers);
+    let lowest_index = found
+        .iter()
+        .filter_map(|(leaf, _)| mine.index_of(vouchers.get(usize::try_from(*leaf).ok()?)?))
+        .min();
+    let openings = found
+        .into_iter()
+        .map(|(index, secret)| Opening {
+            secret,
+            path: tree.path(index),
+        })
+        .collect();
+    Ok(Opened {
+        tree,
+        leaves: vouchers.len(),
+        openings,
+        lowest_index,
+    })
 }
 
 fn wallet_home() -> Result<PathBuf> {
     std::env::var_os("LEE_WALLET_HOME_DIR")
         .map(PathBuf::from)
-        .context("set LEE_WALLET_HOME_DIR, or pass --record")
+        .context("set LEE_WALLET_HOME_DIR, or pass --record and --cursor")
 }

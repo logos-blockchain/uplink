@@ -1,17 +1,19 @@
-//! The oracle: builds a period's tree from its voucher commitments, signs its root for the period's
-//! next revision, and publishes it.
+//! The oracle: builds a period's tree from its voucher commitments, signs its root and claim window
+//! for the period's next revision, and publishes it.
 
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use borsh::{BorshDeserialize, BorshSerialize};
+use clock_core::{ClockAccountData, clock_actor};
 use common::HashType;
 use ed25519_dalek::{Signer as _, SigningKey};
 use lee::{AccountId, program::Program};
 use participation_core::{
-    MerkleIndex, MerkleNode, MerklePath, Message, Period, PeriodState, Revision, VoucherCm,
+    Height, MerkleIndex, MerkleNode, MerklePath, Message, Period, PeriodState, Published, Revision,
+    VoucherCm,
     actors::{period_actor, period_seed},
-    closed_by, decode,
+    decode,
     merkle::MerkleTree,
     oracle::{Publication, publication_message},
     predecessor,
@@ -62,7 +64,6 @@ impl PathsFile {
 
 /// Reads a file of 32-byte voucher commitments, in slot order.
 pub fn read_commitments(bytes: &[u8]) -> Result<Vec<VoucherCm>> {
-    ensure!(!bytes.is_empty(), "a period has at least one voucher");
     let (chunks, rest) = bytes.as_chunks::<32>();
     ensure!(
         rest.is_empty(),
@@ -71,26 +72,36 @@ pub fn read_commitments(bytes: &[u8]) -> Result<Vec<VoucherCm>> {
     Ok(chunks.iter().copied().map(VoucherCm).collect())
 }
 
-/// The signed `Publish` of `tree` as `period`'s `revision`.
+/// What publishing `tree` puts on chain: its vouchers end at `last_slot`, and its claims stay open
+/// `window` blocks from the publication.
+#[must_use]
+pub fn published(tree: &MerkleTree, last_slot: u64, window: Height) -> Published {
+    Published {
+        root: tree.root(),
+        leaf_count: tree.leaf_count(),
+        last_slot,
+        window,
+    }
+}
+
+/// The signed `Publish` of `published` as `period`'s `revision`.
 #[must_use]
 pub fn publication(
     key: &SigningKey,
     program: AccountId,
     period: Period,
     revision: Revision,
-    tree: &MerkleTree,
+    published: Published,
 ) -> Message {
     let publication = Publication {
         program,
         period,
         revision,
-        root: tree.root(),
-        leaf_count: tree.leaf_count(),
+        published,
     };
     Message::Publish {
         period,
-        root: tree.root(),
-        leaf_count: tree.leaf_count(),
+        published,
         signature: key.sign(&publication_message(&publication)).to_bytes(),
     }
 }
@@ -123,16 +134,47 @@ pub async fn period_state(
     Ok(account.and_then(|account| decode(account.data.actor_state(program))))
 }
 
-/// Publishes `tree` as `period`'s first root or a fix, paid by `payer`.
+/// The LEZ clock: the block the program reads now.
+pub async fn lez_block(wallet: &WalletCore<impl wallet::WalletSequencerClient>) -> Result<Height> {
+    let clock = clock_actor();
+    let account = wallet
+        .get_account_view(clock)
+        .await?
+        .context("the clock account is missing")?;
+    let data: ClockAccountData =
+        borsh::from_slice(account.data.actor_state(clock.program_account_id))
+            .context("the clock account does not decode")?;
+    Ok(data.block_id)
+}
+
+/// The clock as a transaction that reads it mentions it.
+fn clock_mention() -> wallet::AccountMention {
+    let clock = clock_actor();
+    AccountIdentity::PublicNoSign(clock.account_id)
+        .select_program_actor_state(clock.program_account_id)
+        .without_authorization()
+}
+
+/// A period's actor as a transaction mentions it: always carrying its PDA evidence, which the
+/// runtime uses only when the period is new.
+fn period_mention(program: AccountId, period: Period) -> wallet::AccountMention {
+    AccountIdentity::PublicPda {
+        program,
+        seed: period_seed(period),
+    }
+    .select_program_actor_state(program)
+    .without_authorization()
+}
+
+/// Publishes `published` as `period`'s first root or a fix, paid by `payer`.
 ///
-/// Returns the transaction hash and the revision it was signed for. The transaction always carries
-/// the period's PDA evidence, which the runtime uses only when the period is new.
+/// Returns the transaction hash and the revision it was signed for.
 pub async fn publish(
     wallet: &WalletCore<impl wallet::WalletSequencerClient>,
     program: AccountId,
     key: &SigningKey,
     period: Period,
-    tree: &MerkleTree,
+    published: Published,
     publishing: Publishing,
     payer: AccountId,
 ) -> Result<(HashType, Revision)> {
@@ -140,29 +182,22 @@ pub async fn publish(
     let revision = next_revision(state.as_ref(), publishing)?;
     // Periods are published in order: the program refuses otherwise, so say why first.
     let mut touched = vec![period];
-    if revision == 0 {
-        if let Some(previous) = predecessor(period) {
-            ensure!(
-                period_state(wallet, program, previous).await?.is_some(),
-                "period {previous} must be published before period {period}"
-            );
-            touched.push(previous);
-        }
-        touched.extend(closed_by(period));
+    if revision == 0
+        && let Some(previous) = predecessor(period)
+    {
+        ensure!(
+            period_state(wallet, program, previous).await?.is_some(),
+            "period {previous} must be published before period {period}"
+        );
+        touched.push(previous);
     }
-    let message = publication(key, program, period, revision, tree);
-    // The period's actor, and on a first publication its predecessor's and the closed period's,
-    // which it messages: each always carrying its PDA evidence.
+    let message = publication(key, program, period, revision, published);
+    // The period's actor, on a first publication its predecessor's, which it messages, and the
+    // clock it reads.
     let mentions = touched
         .into_iter()
-        .map(|touched_period| {
-            AccountIdentity::PublicPda {
-                program,
-                seed: period_seed(touched_period),
-            }
-            .select_program_actor_state(program)
-            .without_authorization()
-        })
+        .map(|touched_period| period_mention(program, touched_period))
+        .chain([clock_mention()])
         .collect();
     let hash = wallet
         .send_pub_tx_paid_by(
@@ -174,6 +209,25 @@ pub async fn publish(
         .await
         .map_err(|error| anyhow::anyhow!("the publication was not sent: {error}"))?;
     Ok((hash, revision))
+}
+
+/// Closes `period`, past its deadline; paid by `payer`.
+pub async fn close(
+    wallet: &WalletCore<impl wallet::WalletSequencerClient>,
+    program: AccountId,
+    period: Period,
+    payer: AccountId,
+) -> Result<HashType> {
+    let message = Message::Close { period };
+    wallet
+        .send_pub_tx_paid_by(
+            vec![period_mention(program, period), clock_mention()],
+            0,
+            Program::serialize_message(message)?,
+            Some(payer),
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!("the close was not sent: {error}"))
 }
 
 #[cfg(test)]
@@ -191,7 +245,7 @@ mod tests {
         let bytes: Vec<u8> = cms(3).iter().flat_map(|cm| cm.0).collect();
         assert_eq!(read_commitments(&bytes).unwrap(), cms(3));
         assert!(read_commitments(&bytes[..95]).is_err());
-        assert!(read_commitments(&[]).is_err());
+        assert_eq!(read_commitments(&[]).unwrap(), []);
     }
 
     #[test]
@@ -199,21 +253,15 @@ mod tests {
         let key = SigningKey::from_bytes(&[1; 32]);
         let tree = MerkleTree::build(&cms(5));
         let program = AccountId::new([9; 32]);
-        let Message::Publish {
-            signature,
-            root,
-            leaf_count,
-            ..
-        } = publication(&key, program, 3, 2, &tree)
-        else {
+        let published = published(&tree, 500, 600);
+        let Message::Publish { signature, .. } = publication(&key, program, 3, 2, published) else {
             panic!("a publication is a Publish")
         };
         let signed = Publication {
             program,
             period: 3,
             revision: 2,
-            root,
-            leaf_count,
+            published,
         };
         assert!(verify_publication(&signed, &signature));
         assert!(!verify_publication(
@@ -230,8 +278,8 @@ mod tests {
         let state = PeriodState {
             period: 3,
             revision: 4,
-            root: [1; 32],
-            leaf_count: 2,
+            published: published(&MerkleTree::build(&cms(2)), 1, 2),
+            published_at: Some(3),
             closed: false,
         };
         assert_eq!(next_revision(None, Publishing::First).unwrap(), 0);

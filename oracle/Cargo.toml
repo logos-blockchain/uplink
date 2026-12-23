@@ -19,6 +19,7 @@ prove = ["lee/prove"]
 anyhow.workspace = true
 borsh.workspace = true
 clap.workspace = true
+clock_core.workspace = true
 common.workspace = true
 ed25519-dalek.workspace = true
 futures.workspace = true

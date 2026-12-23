@@ -8924,6 +8924,7 @@ dependencies = [
  "anyhow",
  "borsh",
  "clap",
+ "clock_core",
  "common",
  "ed25519-dalek 2.2.0",
  "futures",
@@ -8943,11 +8944,13 @@ name = "participation_program"
 version = "0.1.0"
 dependencies = [
  "borsh",
+ "clock_core",
  "ed25519-dalek 2.2.0",
  "lee",
  "lee_core",
  "participation_core",
  "participation_methods",
+ "programs",
  "risc0-zkvm",
 ]
 
@@ -9558,7 +9561,6 @@ name = "prove_bench"
 version = "0.1.0"
 dependencies = [
  "borsh",
- "ed25519-dalek 2.2.0",
  "lee",
  "lee_core",
  "participation_core",

@@ -9,12 +9,14 @@ compose := "docker compose -f " + source_directory() / "compose.yml"
 root := source_directory() / ".."
 self := just_executable() + " --justfile " + source_file() + " --working-directory " + source_directory()
 
-# How long a period lasts, in seconds. The oracle and every claim must agree on it.
-period_secs := env("PERIOD_SECS", "60")
+# A period's LEZ blocks, and how many more its claims stay open: two minutes and one at the
+# sequencer's 10 s blocks.
+period_blocks := env("PERIOD_BLOCKS", "12")
+grace_blocks := env("GRACE_BLOCKS", "6")
 
 devnet_tool := "RISC0_DEV_MODE=1 cargo run -q --release --manifest-path " + root / "Cargo.toml" + " -p participation_devnet --"
-# What every `participation` call runs with: dev-mode proofs, node-0 and the program's schedule.
-participation := "RISC0_DEV_MODE=1 BEDROCK_NODE=http://127.0.0.1:18080 PARTICIPATION_PERIOD_SECS=" + period_secs + " cargo run -q --release --manifest-path " + root / "Cargo.toml" + " -p participation_cli --"
+# What every `participation` call runs with: dev-mode proofs and node-0.
+participation := "RISC0_DEV_MODE=1 BEDROCK_NODE=http://127.0.0.1:18080 cargo run -q --release --manifest-path " + root / "Cargo.toml" + " -p participation_cli --"
 
 default:
     @{{self}} --list
@@ -44,8 +46,8 @@ up:
     {{compose}} up -d node-0 node-1 node-2 node-3 sequencer
     {{devnet_tool}} deploy --state "{{state}}" \
         | grep -v -e '^Transaction data is' -e '^Stored persistent accounts' || true
-    PERIOD_SECS={{period_secs}} {{compose}} up -d oracle
-    echo "Periods last {{period_secs}}s; the oracle publishes each once node-0 finalizes it: \`just devnet logs\`"
+    PERIOD_BLOCKS={{period_blocks}} GRACE_BLOCKS={{grace_blocks}} {{compose}} up -d oracle
+    echo "Periods are {{period_blocks}} LEZ blocks, open {{grace_blocks}} more past a period from their publication; the oracle publishes each once its blocks are past: \`just devnet logs\`"
 
 # Stop the devnet, keeping its state.
 down:
@@ -74,14 +76,14 @@ nodes:
             | jq -c '(.cryptarchia_info // .) | {height, slot, lib_slot}' || echo "down"
     done
 
-# The published periods: revision, root and voucher count, as the oracle sees them.
+# The published periods: revision, root, voucher count and deadline, as the oracle sees them.
 periods:
     #!/usr/bin/env bash
     set -euo pipefail
     period=0
     while out="$(LEE_WALLET_HOME_DIR="{{state}}/wallets/deployer" RISC0_DEV_MODE=1 \
         cargo run -q --release --manifest-path "{{root}}/Cargo.toml" -p participation_oracle -- \
-        --program "$(cat "{{state}}/program")" show "$period")"; do
+        --program "$(cat "{{state}}/program")" show --period "$period")"; do
         echo "$out"
         case "$out" in *"is not published"*) break ;; esac
         period=$((period + 1))
@@ -100,7 +102,7 @@ participant n:
     fi
     cat "$file"
 
-# Each published period, and how many of its vouchers node N's voucher master key finds.
+# Each open period, its deadline, and how many of its vouchers node N's voucher master key finds.
 vouchers n:
     LEE_WALLET_HOME_DIR="{{state}}/wallets/node-{{n}}" \
         {{participation}} --program "$(cat "{{state}}/program")" vouchers \
