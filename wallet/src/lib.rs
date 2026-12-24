@@ -2,11 +2,12 @@
 //!
 //! The wallet is given each voucher's secret and Merkle path, and the root and leaf count they were
 //! built for; how it gets them is outside this crate. It checks every opening before proving any,
-//! so a batch fails only on a voucher already claimed, or the period changing under it. It never
-//! looks up a nullifier on its own: a voucher already claimed elsewhere makes its batch fail, and
-//! the wallet narrows the batch down by halves to find it. That failure is usually local (proving
-//! runs the public part against the state the wallet reads to build the transaction), and a charged
-//! revert only when the voucher is claimed between that read and inclusion.
+//! so a batch should fail only on a voucher already claimed, or the period changing under it. When
+//! a batch fails, or lands without a receipt, the wallet reads the batch's nullifier accounts,
+//! which say for certain which vouchers are spent: it records those and resubmits the rest, and
+//! stops with an error when none is spent, as the failure then has another cause. The read tells
+//! the sequencer nothing new: the claim declares those accounts, and the wallet fetched them to
+//! build it.
 
 use std::{
     collections::BTreeSet,
@@ -15,15 +16,17 @@ use std::{
 
 use anyhow::{Context as _, Result, bail, ensure};
 use participation_core::{
-    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Nullifier, Opening, Period, PeriodState, merkle,
+    Height, MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Nullifier, Opening, Period, PeriodState,
+    merkle,
     voucher::{nullifier, voucher_commitment},
 };
 
+pub mod cursor;
 pub mod lez;
 pub mod vouchers;
 
-/// A claim's period closed: its claims are over, and what it had not claimed is lost. A claim
-/// returns it for a period found closed before or between its batches.
+/// A claim's period reached its deadline: its claims are over, and what it had not claimed is lost.
+/// A claim returns it for a period found past its deadline before or between its batches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeriodClosed(pub Period);
 
@@ -85,15 +88,31 @@ pub trait ClaimBackend {
     /// The period's current published state.
     async fn period_state(&mut self, period: Period) -> Result<Option<PeriodState>>;
 
-    /// Proves and submits one batch, waiting for it to land; `false` if it failed, locally or as a
-    /// charged revert.
+    /// Proves and submits one batch, waiting for it to land.
     async fn submit(
         &mut self,
         period: Period,
         root: MerkleNode,
         leaf_count: MerkleIndex,
         openings: &[Opening],
-    ) -> Result<bool>;
+    ) -> Result<Submitted>;
+
+    /// Which of `nullifiers` are spent: their actor holds state.
+    async fn spent(&mut self, nullifiers: &[Nullifier]) -> Result<Vec<bool>>;
+    /// The first block a transaction sent now can land in: the one after the clock's.
+    async fn next_block(&mut self) -> Result<Height>;
+}
+
+/// What became of a submitted batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Submitted {
+    Landed,
+    /// The program refused it, locally or as a charged revert.
+    Failed {
+        reason: String,
+    },
+    /// It was sent, and no receipt says whether it landed.
+    Unknown,
 }
 
 /// What a claim did with the vouchers it was given.
@@ -136,22 +155,53 @@ pub async fn claim(
         .collect();
     while let Some(batch) = pending.pop() {
         report.batches = report.batches.saturating_add(1);
-        let nullifiers = batch.iter().map(|opening| nullifier(&opening.secret));
-        if backend.submit(period, root, leaf_count, &batch).await? {
-            report.claimed = report.claimed.saturating_add(batch.len());
-            record.add(nullifiers)?;
+        let nullifiers: Vec<Nullifier> = batch
+            .iter()
+            .map(|opening| nullifier(&opening.secret))
+            .collect();
+        let reason = match backend.submit(period, root, leaf_count, &batch).await? {
+            Submitted::Landed => {
+                report.claimed = report.claimed.saturating_add(batch.len());
+                record.add(nullifiers)?;
+                continue;
+            }
+            Submitted::Failed { reason } => Some(reason),
+            Submitted::Unknown => None,
+        };
+        // The nullifier accounts say which vouchers are spent: by this batch, if it landed without
+        // a receipt, or else elsewhere (a restored or second wallet).
+        let spent = backend.spent(&nullifiers).await?;
+        let mut rest = Vec::new();
+        let mut found = Vec::new();
+        for ((opening, nf), is_spent) in batch.into_iter().zip(nullifiers).zip(spent) {
+            if is_spent {
+                found.push(nf);
+            } else {
+                rest.push(opening);
+            }
+        }
+        if reason.is_some() {
+            report.claimed_elsewhere = report.claimed_elsewhere.saturating_add(found.len());
+        } else {
+            report.claimed = report.claimed.saturating_add(found.len());
+        }
+        let any_spent = !found.is_empty();
+        record.add(found)?;
+        if rest.is_empty() {
             continue;
         }
-        // A fix replacing the root makes every claim fail: that isn't a spent voucher.
+        // A fix replacing the root, or the period closing, makes every claim fail.
         ensure_current(backend, period, root, leaf_count).await?;
-        if let [_] = batch.as_slice() {
-            report.claimed_elsewhere = report.claimed_elsewhere.saturating_add(1);
-            record.add(nullifiers)?;
-            continue;
-        }
-        let (first, second) = batch.split_at(batch.len().div_ceil(2));
-        pending.push(second.to_vec());
-        pending.push(first.to_vec());
+        ensure!(
+            any_spent,
+            "a claim of {} vouchers of period {period} {}, and none of them is spent",
+            rest.len(),
+            reason.map_or_else(
+                || "was sent with no receipt".to_owned(),
+                |reason| format!("failed ({reason})")
+            )
+        );
+        pending.push(rest);
     }
     Ok(report)
 }
@@ -190,11 +240,11 @@ async fn ensure_current(
     let Some(state) = backend.period_state(period).await? else {
         bail!("period {period} is not published");
     };
-    if state.closed {
+    if !state.open_in(backend.next_block().await?) {
         return Err(PeriodClosed(period).into());
     }
     ensure!(
-        (state.root, state.leaf_count) == (root, leaf_count),
+        (state.published.root, state.published.leaf_count) == (root, leaf_count),
         "period {period}'s root was replaced (revision {}): get paths under the current root",
         state.revision
     );
@@ -207,15 +257,29 @@ mod tests {
 
     use super::*;
 
+    /// How the fake chain treats a batch that would land.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Mode {
+        Normal,
+        /// The program refuses every batch, for a reason other than a spent voucher.
+        AlwaysFails,
+        /// Batches land, but no receipt says so.
+        NoReceipt,
+        /// Nothing lands, and no receipt says so.
+        LostInTransit,
+    }
+
     /// A chain stand-in: the vouchers already spent, the period's state, and every batch it saw.
     struct Fake {
         spent: BTreeSet<Nullifier>,
         state: Option<PeriodState>,
         submitted: Vec<usize>,
-        /// Closes the period once this many batches have landed, as the next-but-one period's
-        /// publication would.
-        close_after: Option<usize>,
+        /// The block the next batch would land in.
+        next_block: Height,
+        /// Moves the clock to the period's deadline once this many batches have landed.
+        deadline_after: Option<usize>,
         landed: usize,
+        mode: Mode,
     }
 
     impl ClaimBackend for Fake {
@@ -229,27 +293,49 @@ mod tests {
             root: MerkleNode,
             _leaf_count: MerkleIndex,
             openings: &[Opening],
-        ) -> Result<bool> {
+        ) -> Result<Submitted> {
             self.submitted.push(openings.len());
             let nullifiers: Vec<Nullifier> = openings
                 .iter()
                 .map(|opening| nullifier(&opening.secret))
                 .collect();
-            let current = self
-                .state
-                .as_ref()
-                .is_some_and(|state| state.root == root && !state.closed);
+            let current = self.state.as_ref().is_some_and(|state| {
+                state.published.root == root && state.open_in(self.next_block)
+            });
+            let refused = || Submitted::Failed {
+                reason: "refused".to_owned(),
+            };
+            match self.mode {
+                Mode::AlwaysFails => return Ok(refused()),
+                Mode::LostInTransit => return Ok(Submitted::Unknown),
+                Mode::Normal | Mode::NoReceipt => {}
+            }
             if !current || nullifiers.iter().any(|nf| self.spent.contains(nf)) {
-                return Ok(false);
+                return Ok(refused());
             }
             self.spent.extend(nullifiers);
             self.landed = self.landed.saturating_add(1);
-            if self.close_after == Some(self.landed)
-                && let Some(state) = self.state.as_mut()
+            if self.deadline_after == Some(self.landed)
+                && let Some(closes_at) = self.state.as_ref().and_then(PeriodState::closes_at)
             {
-                state.closed = true;
+                self.next_block = closes_at;
             }
-            Ok(true)
+            Ok(if self.mode == Mode::NoReceipt {
+                Submitted::Unknown
+            } else {
+                Submitted::Landed
+            })
+        }
+
+        async fn spent(&mut self, nullifiers: &[Nullifier]) -> Result<Vec<bool>> {
+            Ok(nullifiers
+                .iter()
+                .map(|nf| self.spent.contains(nf))
+                .collect())
+        }
+
+        async fn next_block(&mut self) -> Result<Height> {
+            Ok(self.next_block)
         }
     }
 
@@ -279,7 +365,10 @@ mod tests {
         async fn period_state(&mut self, period: Period) -> Result<Option<PeriodState>> {
             if std::mem::take(self.first) {
                 return Ok(self.inner.state.clone().map(|state| PeriodState {
-                    root: self.stale,
+                    published: participation_core::Published {
+                        root: self.stale,
+                        ..state.published
+                    },
                     ..state
                 }));
             }
@@ -292,8 +381,16 @@ mod tests {
             root: MerkleNode,
             leaf_count: MerkleIndex,
             openings: &[Opening],
-        ) -> Result<bool> {
+        ) -> Result<Submitted> {
             self.inner.submit(period, root, leaf_count, openings).await
+        }
+
+        async fn spent(&mut self, nullifiers: &[Nullifier]) -> Result<Vec<bool>> {
+            self.inner.spent(nullifiers).await
+        }
+
+        async fn next_block(&mut self) -> Result<Height> {
+            self.inner.next_block().await
         }
     }
 
@@ -338,13 +435,19 @@ mod tests {
             state: Some(PeriodState {
                 period: 3,
                 revision: 0,
-                root: tree.root(),
-                leaf_count: tree.leaf_count(),
-                closed: false,
+                published: participation_core::Published {
+                    root: tree.root(),
+                    leaf_count: tree.leaf_count(),
+                    last_slot: 100,
+                    window: 100,
+                },
+                published_at: Some(200),
             }),
             submitted: Vec::new(),
-            close_after: None,
+            next_block: 201,
+            deadline_after: None,
             landed: 0,
+            mode: Mode::Normal,
         }
     }
 
@@ -388,7 +491,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_voucher_claimed_elsewhere_is_found_by_halving_and_recorded() {
+    async fn a_voucher_claimed_elsewhere_is_read_as_spent_and_the_rest_resubmitted() {
         let mut setup = setup(8, "elsewhere");
         let mut fake = fake(&setup.tree);
         let elsewhere = nullifier(&setup.openings[5].secret);
@@ -397,11 +500,76 @@ mod tests {
         let report = run(&mut fake, &mut setup).await.unwrap();
         assert_eq!(report.claimed, 7);
         assert_eq!(report.claimed_elsewhere, 1);
-        // All 8 fail; [0..4] lands; [4..8] fails; [4, 5] fails; [4] lands; [5] fails alone and is
-        // recorded; [6, 7] lands.
-        assert_eq!(fake.submitted, vec![8, 4, 4, 2, 1, 1, 2]);
+        // All 8 fail; voucher 5 reads as spent; the other 7 land.
+        assert_eq!(fake.submitted, vec![8, 7]);
         assert!(setup.record.contains(&elsewhere));
         assert_eq!(fake.spent.len(), 8);
+    }
+
+    #[tokio::test]
+    async fn vouchers_claimed_elsewhere_across_a_full_batch_cost_one_resubmission() {
+        let count = u32::try_from(MAX_CLAIM_VOUCHERS).unwrap();
+        let mut setup = setup(count, "elsewhere-three");
+        let mut fake = fake(&setup.tree);
+        for index in [2, 7, 11] {
+            fake.spent.insert(nullifier(&setup.openings[index].secret));
+        }
+        let report = run(&mut fake, &mut setup).await.unwrap();
+        assert_eq!(
+            fake.submitted,
+            vec![MAX_CLAIM_VOUCHERS, MAX_CLAIM_VOUCHERS - 3]
+        );
+        assert_eq!((report.claimed, report.claimed_elsewhere), (13, 3));
+    }
+
+    #[tokio::test]
+    async fn a_failure_with_nothing_spent_stops_the_claim_and_records_nothing() {
+        let mut setup = setup(20, "systematic");
+        let mut fake = fake(&setup.tree);
+        fake.mode = Mode::AlwaysFails;
+        let error = run(&mut fake, &mut setup).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("failed (refused), and none of them is spent"),
+            "{error}"
+        );
+        assert_eq!(fake.submitted, vec![MAX_CLAIM_VOUCHERS]);
+        assert!(
+            setup
+                .openings
+                .iter()
+                .all(|opening| !setup.record.contains(&nullifier(&opening.secret)))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_batch_landed_without_a_receipt_is_read_as_claimed() {
+        let mut setup = setup(4, "noreceipt");
+        let mut fake = fake(&setup.tree);
+        fake.mode = Mode::NoReceipt;
+        let report = run(&mut fake, &mut setup).await.unwrap();
+        assert_eq!((report.claimed, report.claimed_elsewhere), (4, 0));
+        assert_eq!(fake.submitted, vec![4]);
+        assert!(
+            setup
+                .openings
+                .iter()
+                .all(|opening| setup.record.contains(&nullifier(&opening.secret)))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_batch_lost_without_a_receipt_stops_the_claim() {
+        let mut setup = setup(4, "lost");
+        let mut fake = fake(&setup.tree);
+        fake.mode = Mode::LostInTransit;
+        let error = run(&mut fake, &mut setup).await.unwrap_err();
+        assert!(
+            error.to_string().contains("was sent with no receipt"),
+            "{error}"
+        );
+        assert!(!setup.record.contains(&nullifier(&setup.openings[0].secret)));
     }
 
     #[tokio::test]
@@ -449,13 +617,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_closed_period_stops_the_claim_and_records_nothing() {
+    async fn a_period_past_its_deadline_stops_the_claim_and_records_nothing() {
         let mut setup = setup(4, "closed");
         let mut fake = fake(&setup.tree);
-        fake.state = Some(PeriodState {
-            closed: true,
-            ..fake.state.clone().unwrap()
-        });
+        fake.next_block = 300;
         let error = run(&mut fake, &mut setup).await.unwrap_err();
         assert_eq!(error.downcast_ref(), Some(&PeriodClosed(3)), "{error}");
         assert!(fake.submitted.is_empty());
@@ -467,12 +632,12 @@ mod tests {
         let count = u32::try_from(MAX_CLAIM_VOUCHERS).unwrap() + 4;
         let mut setup = setup(count, "midclose");
         let mut fake = fake(&setup.tree);
-        fake.close_after = Some(1);
+        fake.deadline_after = Some(1);
 
         let error = run(&mut fake, &mut setup).await.unwrap_err();
         assert_eq!(error.downcast_ref(), Some(&PeriodClosed(3)), "{error}");
-        // The first batch landed and is recorded; the second failed on the closed period and was
-        // not halved, nor taken for vouchers claimed elsewhere.
+        // The first batch landed and is recorded; the second failed past the deadline and was
+        // not taken for vouchers claimed elsewhere.
         assert_eq!(fake.submitted, vec![MAX_CLAIM_VOUCHERS, 4]);
         let (landed, refused) = setup.openings.split_at(MAX_CLAIM_VOUCHERS);
         assert!(
@@ -491,10 +656,14 @@ mod tests {
     async fn a_replaced_root_stops_the_claim_before_proving() {
         let mut setup = setup(4, "replaced");
         let mut fake = fake(&setup.tree);
+        let state = fake.state.clone().unwrap();
         fake.state = Some(PeriodState {
-            root: [9; 32],
             revision: 1,
-            ..fake.state.clone().unwrap()
+            published: participation_core::Published {
+                root: [9; 32],
+                ..state.published
+            },
+            ..state
         });
         let error = run(&mut fake, &mut setup).await.unwrap_err();
         assert!(error.to_string().contains("root was replaced"), "{error}");
@@ -506,9 +675,13 @@ mod tests {
         let mut setup = setup(4, "midclaim");
         let mut fake = fake(&setup.tree);
         let stale = setup.tree.root();
+        let state = fake.state.clone().unwrap();
         fake.state = Some(PeriodState {
-            root: [9; 32],
-            ..fake.state.clone().unwrap()
+            published: participation_core::Published {
+                root: [9; 32],
+                ..state.published
+            },
+            ..state
         });
         // The first check passes against the old state; the submit then fails on the new root.
         let mut first = true;

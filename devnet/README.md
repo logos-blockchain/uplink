@@ -8,7 +8,7 @@ node-0, and the participation oracle, all in Docker. Each node's operator acts t
 |---|---|---|
 | `node-0` … `node-3` | Logos blockchain nodes: the published node image (`ghcr.io/logos-blockchain/logos-blockchain-node:0.4.2`, logosctl running the catalog's `blockchain_module` 0.4.2) | 18080 … 18083 (HTTP API) |
 | `sequencer` | LEZ v0.4.1 sequencer, built from source; creates the LEZ channel on node-0 | 3040 |
-| `oracle` | `participation-oracle run`, publishing each period's vouchers once node-0 finalizes it | |
+| `oracle` | `participation-oracle run`, publishing each period from node-0's finalized vouchers once its LEZ blocks are past | |
 
 ## Chain parameters
 
@@ -47,8 +47,10 @@ just devnet logs    # follow the oracle as it publishes each period
 `just devnet down` stops the network and keeps it; `just devnet reset` deletes it, and the next `up`
 starts a new chain.
 
-Periods last 60 seconds. To change that, set `PERIOD_SECS` for `up` and for every recipe after it:
-the oracle and the claims must agree on it, or the roots they compute differ.
+A period is 30 blocks, about a minute at the devnet's block rate, and its claims stay open a period
+and 10 blocks after it is published. To change those, set `PERIOD_BLOCKS` and `GRACE_BLOCKS` for
+`up` and for every recipe after it: the oracle and the claims must agree on them, or the roots they
+compute differ.
 
 ## The flow
 
@@ -59,18 +61,23 @@ pastes into it.
 ```sh
 just devnet nodes        # heights and the last irreversible slot
 just devnet periods      # the periods the oracle has published
-just devnet vouchers 0   # each published period, and how many of its vouchers are node 0's
-just devnet claim 0      # claim them into node 0's private participant account
-just devnet points 0     # node 0's points, per period
+just devnet vouchers 0   # each open period, and how many of its vouchers are node 0's
+just devnet claim 0      # claim them for node 0's peer id, crediting its operator's public account
+just devnet points 0     # node 0's peer id and points, per period, from its private participant
+just devnet public-points 0  # the points credited to node 0's operator's public account
 ```
 
-A period's vouchers can be claimed once the oracle publishes it, about a period plus finality after
-it ends, and until it closes two periods later: with 60-second periods that is about two minutes,
-so claim promptly (or raise `PERIOD_SECS`). The first `vouchers` or `claim` compiles the CLI, which
-can outlast that window. `claim` records what it claimed in the wallet's
-home, so running it again only claims what is new.
+A period's vouchers can be claimed once the oracle publishes it, as soon as its blocks are final,
+and until a period and the grace after that: 40 blocks, about a minute and twenty seconds, so claim
+promptly (or raise `PERIOD_BLOCKS`). The first `vouchers` or `claim` compiles the CLI, which can
+outlast that window. `claim` records what it claimed in the wallet's home, so running it again only
+claims what is new.
 
-Other recipes: `just devnet logs <service>`, `just devnet ps`, `just devnet participant <n>`, and
+A claim credits the operator's funded public account, which also pays its fee; the CLI's
+`new-recipient` makes a fresh one instead.
+
+Other recipes: `just devnet logs <service>`, `just devnet ps`, `just devnet participant <n>`,
+`just devnet peer-id <n>`, and
 `just devnet wallet <actor> <command>` for any LEZ wallet command (for instance
 `just devnet wallet deployer account list`).
 

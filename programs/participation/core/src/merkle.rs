@@ -19,10 +19,10 @@ pub struct MerkleTree {
 }
 
 impl MerkleTree {
-    /// Builds the tree of `cms`, in the order given (the oracle sorts them by slot).
+    /// Builds the tree of `cms`, in the order given (the oracle sorts them by slot). A tree of no
+    /// vouchers has a root but no paths.
     #[must_use]
     pub fn build(cms: &[VoucherCm]) -> Self {
-        assert!(!cms.is_empty(), "a period has at least one voucher");
         let leaf_count =
             MerkleIndex::try_from(cms.len()).expect("leaf count fits in a MerkleIndex");
         let width = 1_usize << depth(leaf_count);
@@ -275,5 +275,18 @@ mod tests {
             };
             assert!(!verify(&root, count, &cm, &bad_index));
         }
+    }
+
+    #[test]
+    fn an_empty_tree_has_a_root_and_no_paths() {
+        let tree = MerkleTree::build(&[]);
+        let padding = leaf_hash(&PADDING);
+        assert_eq!(tree.leaf_count(), 0);
+        assert_eq!(tree.root(), node_hash(&padding, &padding));
+        let path = MerklePath {
+            index: 0,
+            siblings: vec![padding],
+        };
+        assert!(!verify(&tree.root(), 0, &PADDING, &path));
     }
 }

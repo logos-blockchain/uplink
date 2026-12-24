@@ -23,7 +23,7 @@ use lee::{
     AccountId,
     signature::{PublicAccountSecret, public_account_id},
 };
-use participation_oracle::bedrock::BedrockNode;
+use participation_oracle::{bedrock::BedrockNode, lez_block};
 use program_loader_core::MAX_SEGMENT_DATA_LEN;
 use sequencer_service_rpc::SequencerClient;
 use test_fixtures::{
@@ -206,14 +206,19 @@ async fn deploy(state: &Path, node: Url) -> Result<()> {
     };
     println!("The participation program is {program}");
 
-    // The program launches now: its first period starts at node 0's current slot.
+    // The program launches now: its first period starts at the current LEZ block, and its vouchers
+    // at node 0's current slot.
     let start_file = state.join("start_slot");
-    if !start_file.exists() {
+    let start_block_file = state.join("start_block");
+    if !start_file.exists() || !start_block_file.exists() {
         let slot = BedrockNode::new(node).current_slot().await?;
+        let block = lez_block(&deployer).await?;
         fs::write(&start_file, slot.to_string())?;
+        fs::write(&start_block_file, block.to_string())?;
     }
     println!(
-        "Its first period starts at slot {}",
+        "Its first period starts at LEZ block {}, its vouchers at slot {}",
+        fs::read_to_string(&start_block_file)?.trim(),
         fs::read_to_string(&start_file)?.trim()
     );
     Ok(())

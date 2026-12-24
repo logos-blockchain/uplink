@@ -3,7 +3,7 @@
 use borsh::BorshSerialize;
 use lee_core::account::AccountId;
 
-use crate::{MerkleIndex, MerkleNode, Period, Revision, Signature, encode};
+use crate::{Period, Published, Revision, Signature, encode};
 
 const PUBLICATION_DOMAIN: &[u8] = b"Participation/Publication/v1\0";
 
@@ -18,8 +18,7 @@ pub struct Publication {
     pub program: AccountId,
     pub period: Period,
     pub revision: Revision,
-    pub root: MerkleNode,
-    pub leaf_count: MerkleIndex,
+    pub published: Published,
 }
 
 /// `PUBLICATION_DOMAIN ‖ borsh(publication)`: what the oracle signs.
@@ -46,14 +45,19 @@ mod tests {
     use super::*;
 
     const DEV_SEED: [u8; 32] = [1; 32];
+    const PUBLISHED: Published = Published {
+        root: [7; 32],
+        leaf_count: 10,
+        last_slot: 500,
+        window: 600,
+    };
 
     fn publication() -> Publication {
         Publication {
             program: AccountId::new([9; 32]),
             period: 3,
             revision: 1,
-            root: [7; 32],
-            leaf_count: 10,
+            published: PUBLISHED,
         }
     }
 
@@ -78,6 +82,8 @@ mod tests {
             &[1],
             &[7; 32],
             &10_u32.to_le_bytes(),
+            &500_u64.to_le_bytes(),
+            &600_u64.to_le_bytes(),
         ]
         .concat();
         assert_eq!(publication_message(&publication()), expected);
@@ -103,11 +109,31 @@ mod tests {
                 ..publication()
             },
             Publication {
-                root: [8; 32],
+                published: Published {
+                    root: [8; 32],
+                    ..PUBLISHED
+                },
                 ..publication()
             },
             Publication {
-                leaf_count: 11,
+                published: Published {
+                    leaf_count: 11,
+                    ..PUBLISHED
+                },
+                ..publication()
+            },
+            Publication {
+                published: Published {
+                    last_slot: 501,
+                    ..PUBLISHED
+                },
+                ..publication()
+            },
+            Publication {
+                published: Published {
+                    window: 601,
+                    ..PUBLISHED
+                },
                 ..publication()
             },
         ];

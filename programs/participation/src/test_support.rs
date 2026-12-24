@@ -2,13 +2,15 @@
 
 use std::collections::BTreeSet;
 
+use clock_core::{Reply, clock_actor};
 use ed25519_dalek::{Signer as _, SigningKey};
 use lee_core::{
     account::{AccountId, Actor, ActorState},
     program::ReceiveInput,
 };
 use participation_core::{
-    MerkleIndex, MerkleNode, Message, Opening, Period, Revision, Signature, VoucherSecret, encode,
+    MerkleIndex, MerkleNode, Message, Opening, Period, Published, Revision, Signature,
+    VoucherSecret, encode,
     merkle::MerkleTree,
     oracle::{Publication, publication_message},
     voucher::voucher_commitment,
@@ -30,6 +32,17 @@ pub fn deliver(
         grants: BTreeSet::new(),
         pre_state: ActorState::from(pre_state.to_vec()),
         message: encode(message),
+    }
+}
+
+/// The clock's `reply` to `receiver`.
+pub fn deliver_reply(receiver: Actor, pre_state: &[u8], reply: Reply) -> ReceiveInput {
+    ReceiveInput {
+        receiver,
+        from: Some(clock_actor()),
+        grants: BTreeSet::new(),
+        pre_state: ActorState::from(pre_state.to_vec()),
+        message: encode(&reply),
     }
 }
 
@@ -73,18 +86,22 @@ pub fn openings(
         .collect()
 }
 
-pub fn sign(
-    period: Period,
-    revision: Revision,
-    root: MerkleNode,
-    leaf_count: MerkleIndex,
-) -> Signature {
+/// A publication of `root` over 10 vouchers, open for 100 blocks.
+pub const fn published(root: MerkleNode) -> Published {
+    Published {
+        root,
+        leaf_count: 10,
+        last_slot: 100,
+        window: 100,
+    }
+}
+
+pub fn sign(period: Period, revision: Revision, published: Published) -> Signature {
     let publication = Publication {
         program: PROGRAM,
         period,
         revision,
-        root,
-        leaf_count,
+        published,
     };
     SigningKey::from_bytes(&ORACLE_SEED)
         .sign(&publication_message(&publication))

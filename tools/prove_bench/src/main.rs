@@ -19,31 +19,33 @@
 )]
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap},
     time::Instant,
 };
 
-use ed25519_dalek::{Signer as _, SigningKey};
 use lee::{
-    Actor, GenesisBuilder, PrivacyPreservingTransaction, PublicAccountEvidence, PublicTransaction,
-    SenderPresentation, Simulation, execute_and_prove_with_stats,
+    Actor, GenesisBuilder, PrivacyPreservingTransaction, SenderPresentation, Simulation,
+    execute_and_prove_with_stats,
     privacy_preserving_transaction::{circuit::ProgramCatalog, message::Message as PrivateMessage},
     program::Program,
-    public_transaction,
-    test_utils::{TestPrivateKeys, init_witness, no_seal, privacy_witness_for, signed_by},
+    test_utils::{
+        TestPrivateKeys, TestSigner, init_witness, no_seal, privacy_witness_for, signed_by,
+        signer_nonces,
+    },
 };
 use lee_core::{
     AuthorizationSecretKey, PrivateWitness, ProvingInput, RootCall,
-    account::{AccountId, ActorState},
+    account::{Account, AccountId, ActorState, Nonce},
     execution_state::{PublicExecutionContext, TransactionEntry},
     program::ReceiveInput,
     to_frame,
 };
 use participation_core::{
-    MAX_CLAIM_VOUCHERS, MerkleIndex, Message, Opening, Period, VoucherCm, VoucherSecret,
-    actors::{nullifier_actor, period_actor, period_seed},
+    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Message, Opening, PeerId, Period, PeriodState,
+    Published, VoucherCm, VoucherSecret,
+    actors::{nullifier_actor, period_actor},
+    encode,
     merkle::MerkleTree,
-    oracle::{Publication, publication_message},
     voucher::{nullifier, voucher_commitment},
 };
 use risc0_zkvm::{ExecutorEnv, default_executor};
@@ -51,6 +53,15 @@ use risc0_zkvm::{ExecutorEnv, default_executor};
 // The first period: published without a predecessor.
 const PERIOD: Period = 0;
 const TREE_LEAVES: MerkleIndex = 1 << 20;
+
+const fn published(root: MerkleNode) -> Published {
+    Published {
+        root,
+        leaf_count: TREE_LEAVES,
+        last_slot: 1_000,
+        window: 2_000,
+    }
+}
 
 const fn guest() -> Program {
     participation_methods::participation()
@@ -103,60 +114,40 @@ fn main() {
         })
         .collect();
 
-    // Publish the period (public execution: nothing to prove).
+    // The period as its publication leaves it: open, with the tree's root.
     let mut state = GenesisBuilder::new()
         .with_programs_at([(program_id(), guest(), true)])
         .build();
     let period = period_actor(program_id(), PERIOD);
-    let publication = Publication {
-        program: program_id(),
+    let open = PeriodState {
         period: PERIOD,
         revision: 0,
-        root,
-        leaf_count: TREE_LEAVES,
+        published: published(root),
+        published_at: Some(0),
     };
-    let signature = SigningKey::from_bytes(&[1; 32])
-        .sign(&publication_message(&publication))
-        .to_bytes();
-    let publish = Message::Publish {
-        period: PERIOD,
-        root,
-        leaf_count: TREE_LEAVES,
-        signature,
-    };
-    let mut publish_message = public_transaction::Message::try_new(
-        period,
-        signed_by([period], []),
-        BTreeMap::new(),
-        &publish,
-    )
-    .unwrap();
-    publish_message.admission_evidence = vec![PublicAccountEvidence::Pda {
-        program: program_id(),
-        seed: period_seed(PERIOD),
-    }];
-    let publish_witness = public_transaction::WitnessSet::sign(&publish_message, &[0; 32], &[]);
-    state
-        .transition_from_public_transaction(
-            &PublicTransaction::new(publish_message, publish_witness),
-            1,
-            0,
-        )
-        .unwrap();
+    state.force_insert_account(
+        period.account_id,
+        Account::default().with_actor_state(program_id(), encode(&open).into()),
+    );
 
     // The claim, as a wallet builds it: the participant fresh, blinded and signing for the program;
-    // the period and the nullifier actor declared.
+    // the period, the nullifier actors and the recipient, signing, declared.
     let keys = TestPrivateKeys {
         ask: AuthorizationSecretKey([7; 32]),
         d: [107; 32],
         z: [207; 32],
     };
     let participant = Actor::new(keys.account_id(), program_id());
+    let recipient = TestSigner::new(0x5e);
+    let to = Actor::new(recipient.account_id(), program_id());
     let claim = Message::ProveClaim {
         period: PERIOD,
         root,
         leaf_count: TREE_LEAVES,
         openings: openings.clone(),
+        recipient: recipient.account_id(),
+        recipient_key: recipient.key_state(Nonce(0)),
+        peer_id: PeerId(vec![1; 38]),
     };
     let public_actors: Vec<Actor> = std::iter::once(period)
         .chain(
@@ -164,6 +155,7 @@ fn main() {
                 .iter()
                 .map(|opening| nullifier_actor(program_id(), &nullifier(&opening.secret))),
         )
+        .chain(std::iter::once(to))
         .collect();
 
     // The guest's own run, for its cycles and segments.
@@ -201,7 +193,10 @@ fn main() {
             to: participant,
             message: borsh::to_vec(&claim).unwrap(),
         }),
-        public_context: PublicExecutionContext::new(signed_by(public_actors, []), []),
+        public_context: PublicExecutionContext::new(
+            signed_by(public_actors, [recipient.account_id()]),
+            [recipient.account_id()],
+        ),
         private_witnesses: vec![PrivateWitness {
             address_openings: BTreeSet::from([[42; 32]]),
             signer_programs: BTreeSet::from([program_id()]),
@@ -214,7 +209,10 @@ fn main() {
         fee: None,
     };
     let simulation = Simulation {
-        public_actor_states: HashMap::from([(period, ActorState::from(period_state.to_vec()))]),
+        public_actor_states: HashMap::from([
+            (period, ActorState::from(period_state.to_vec())),
+            (to, ActorState::empty()),
+        ]),
         admitted_accounts: None,
     };
 
@@ -240,8 +238,11 @@ fn main() {
     );
 
     // The real proof settles.
-    let message = PrivateMessage::from_circuit_output(BTreeMap::new(), output);
-    let witness_set = privacy_witness_for(&message, proof, &[]);
+    let message = PrivateMessage::from_circuit_output(
+        signer_nonces(&[&recipient], vec![Nonce::default()]),
+        output,
+    );
+    let witness_set = privacy_witness_for(&message, proof, &[&recipient]);
     state
         .transition_from_privacy_preserving_transaction(
             &PrivacyPreservingTransaction::new(message, witness_set),
