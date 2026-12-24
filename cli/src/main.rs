@@ -12,13 +12,18 @@
 //! and matched against the vouchers the key derives. A cursor in the wallet's home remembers the
 //! first period that may still be open and the first voucher index that may still be in one, so
 //! closed periods are never read again.
+//!
+//! A claim runs privately through a private participant account, which records the node's peer id
+//! and its points, and credits the points per period to a public recipient account, which signs.
 
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, ensure};
 use clap::{Parser, Subcommand};
 use lee::AccountId;
-use participation_core::{Opening, PeriodState, merkle::MerkleTree, predecessor};
+use participation_core::{
+    MAX_PEER_ID_LEN, Opening, PeerId, Period, PeriodState, Points, merkle::MerkleTree, predecessor,
+};
 use participation_oracle::{
     bedrock::{BedrockNode, first_slot},
     lez_block, period_state,
@@ -27,7 +32,7 @@ use participation_oracle::{
 use participation_wallet::{
     ClaimedRecord, PeriodClosed, claim,
     cursor::{Cursor, CursorFile},
-    lez::{FeePayer, LezBackend, points},
+    lez::{FeePayer, LezBackend, participation, public_points},
     vouchers::{MasterKey, Vouchers},
 };
 use url::Url;
@@ -47,15 +52,23 @@ struct Args {
 enum Command {
     /// Create a private participant account in the wallet, and print its id.
     NewParticipant,
+    /// Create a public account in the wallet to credit points to, and print its id.
+    NewRecipient,
     /// Each open period: its deadline, and how many of its vouchers are the node's.
     Vouchers(Source),
     /// Claim every voucher of the node's in the periods still open.
     Claim {
         #[command(flatten)]
         source: Source,
-        /// The private account the points go to.
+        /// The private account the claims run through, recording the peer id and points.
         #[arg(long)]
         participant: AccountId,
+        /// The public account of the wallet credited with the points; it signs each claim.
+        #[arg(long)]
+        recipient: AccountId,
+        /// The node's libp2p peer id (`12D3Koo…`), recorded as given: it is not checked.
+        #[arg(long, value_parser = parse_peer_id)]
+        peer_id: PeerId,
         /// A public account in the wallet paying the fees. Without it, the wallet pays from the
         /// claim's private accounts.
         #[arg(long)]
@@ -65,10 +78,15 @@ enum Command {
         #[arg(long)]
         record: Option<PathBuf>,
     },
-    /// The participant's points, per period.
+    /// The participant's peer id and points, per period.
     Points {
         #[arg(long)]
         participant: AccountId,
+    },
+    /// The points credited to a public account, per period.
+    PublicPoints {
+        #[arg(long)]
+        account: AccountId,
     },
 }
 
@@ -114,6 +132,11 @@ async fn main() -> Result<()> {
             wallet.store_persistent_data()?;
             println!("{account}");
         }
+        Command::NewRecipient => {
+            let (account, _) = wallet.create_new_account_public(None);
+            wallet.store_persistent_data()?;
+            println!("{account}");
+        }
         Command::Vouchers(source) => {
             for found in find(&wallet, args.program, &source).await? {
                 let state = &found.state;
@@ -134,6 +157,8 @@ async fn main() -> Result<()> {
         Command::Claim {
             source,
             participant,
+            recipient,
+            peer_id,
             payer,
             record,
         } => {
@@ -147,6 +172,8 @@ async fn main() -> Result<()> {
                 wallet: &mut wallet,
                 program: args.program,
                 participant,
+                recipient,
+                peer_id,
                 fee_payer: payer.map(FeePayer::Public),
                 fee_params: FeeParams::default(),
             };
@@ -198,12 +225,16 @@ async fn main() -> Result<()> {
             );
         }
         Command::Points { participant } => {
-            let per_period = points(&wallet, args.program, participant).await?;
-            let total: u64 = per_period.values().map(|&p| u64::from(p)).sum();
-            for (period, earned) in &per_period {
-                println!("period {period}: {earned}");
+            match participation(&wallet, args.program, participant).await? {
+                Some(state) => {
+                    println!("peer id: {}", bs58::encode(&state.peer_id.0).into_string());
+                    print_points(&state.points);
+                }
+                None => println!("no claims yet"),
             }
-            println!("total: {total}");
+        }
+        Command::PublicPoints { account } => {
+            print_points(&public_points(&wallet, args.program, account).await?);
         }
     }
     Ok(())
@@ -303,6 +334,26 @@ async fn open(
         openings,
         lowest_index,
     })
+}
+
+fn print_points(points: &std::collections::BTreeMap<Period, Points>) {
+    for (period, earned) in points {
+        println!("period {period}: {earned}");
+    }
+    let total: u64 = points.values().map(|&earned| u64::from(earned)).sum();
+    println!("total: {total}");
+}
+
+/// A peer id in its usual base58 form, kept as the bytes it encodes.
+fn parse_peer_id(text: &str) -> Result<PeerId> {
+    let bytes = bs58::decode(text)
+        .into_vec()
+        .context("a peer id is base58, as `12D3KooW...`")?;
+    ensure!(
+        (1..=MAX_PEER_ID_LEN).contains(&bytes.len()),
+        "a peer id is 1 to {MAX_PEER_ID_LEN} bytes"
+    );
+    Ok(PeerId(bytes))
 }
 
 fn wallet_home() -> Result<PathBuf> {

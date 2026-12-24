@@ -8841,6 +8841,7 @@ name = "participation_cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bs58",
  "clap",
  "lee",
  "participation_core",

@@ -4,8 +4,9 @@ The participation program for the Logos Execution Zone (LEZ).
 
 A node operator earns one point for each block it produced in a period. Every block carries a
 voucher commitment; an oracle publishes a Merkle root of each period's commitments, and the operator
-claims privately by opening its vouchers against that root. Points accumulate per period in the
-operator's own private account, and are redeemed at the end of the testnet.
+claims privately by opening its vouchers against that root. A claim credits its points, per period,
+to a public account of the operator's choosing, and records them with the operator's declared peer
+id in the operator's own private account.
 
 ## How a claim works
 
@@ -13,28 +14,49 @@ operator's own private account, and are redeemed at the end of the testnet.
 |---|---|---|---|
 | Period | PDA of the period | public | the period's root, leaf count, revision, last slot, claim window and publication block |
 | Nullifier | PDA of a voucher's nullifier | public | that the voucher was claimed |
-| Participant | the operator's private account | private | points per period |
+| Participant | the operator's private account | private | its declared peer id, and points per period |
+| Recipient | a public account the operator chooses | public | points credited to it, per period |
 
 1. **The oracle publishes a period.** It builds a SHA-256 Merkle tree of the period's voucher
    commitments and signs its root, the slot of the last Bedrock block it took vouchers from, and the
    claim window; anyone submits it. The program holds the oracle's Ed25519 public key, and reads the
    LEZ clock program for the block the publication lands in. A fix replaces the root under the next
    revision, which the signature covers, so an earlier publication can't be resent to undo it.
-2. **The operator claims.** In one privacy-preserving transaction, the participant opens each voucher
+2. **The operator claims.** In one transaction, the participant opens each voucher
    (`Poseidon2(REWARD_VOUCHER, secret)` over BN254, as Bedrock computes it), checks it against the
-   period's root, adds a point per voucher to its own state, and sends the period actor only the
-   vouchers' nullifiers. The participant is presented blinded, so the public side never sees who
-   claimed.
+   period's root, records the points and its peer id in its own state, sends the period actor only
+   the vouchers' nullifiers, and sends `Credit` to the recipient's actor.
 3. **Each voucher is spent once.** The period actor checks the root is current and spends each
    nullifier, a new PDA that refuses a second spend. The nullifier is domain-separated from
    Bedrock's own, so a claim here can't be linked to the Bedrock reward claim.
-4. **Claims have a deadline.** A period's vouchers can be claimed from its publication until a
+4. **The recipient is credited.** The recipient adds the points to its total for the period. It
+   must be the public account of its own initial key, and must sign the claim, so points can't be
+   sent to an account that didn't ask for them, nor into one of the program's own PDAs. It can be a
+   fresh account for each claim, or one reused across claims and periods; it need not exist on chain
+   beforehand, since its signature creates it.
+5. **Claims have a deadline.** A period's vouchers can be claimed from its publication until a
    period and the grace later, in LEZ blocks: the clock at publication plus
    `PERIOD_BLOCKS + GRACE_BLOCKS` (120,960 + 17,280, about 16 days at 10 s blocks). A fix restarts
    the window from the clock at the fix, so every voucher of the fixed tree gets all of it. A claim,
    and a fix, return a block validity window ending at the deadline, so the sequencer includes
-   them only in blocks before it; one that lands later reverts whole. Claims don't read the clock,
-   so a claim's proof stays valid right up to the deadline.
+   them only in blocks before it; one that lands later reverts whole, its credit with it. Claims
+   don't read the clock, so a claim's proof stays valid right up to the deadline.
+
+### What a claim reveals
+
+A claim is meant to run as a privacy-preserving transaction, with its fee paid from a private
+account. The participant is then presented blinded, so the chain shows the nullifiers spent, the
+recipient and the points credited to it, and not who claimed or which vouchers. Nothing on chain
+enforces this: a claim sent as a public transaction, or paid from a public account, reveals the
+participant and its vouchers, and while it waits to be included anyone who sees it can copy its
+openings into a claim of their own.
+
+The recipient's points per period are public, for a leaderboard. An operator who wants no public
+total across periods credits a fresh recipient each claim.
+
+The peer id is the operator's word, not checked against the vouchers. It is recorded only in the
+participant's private state, where whoever holds that account's viewing key, such as the program's
+operator, can read it alongside the points claimed.
 
 ## The oracle
 
@@ -133,7 +155,7 @@ target/release/prove_bench N
 
 ## Not yet here
 
-- **Redemption** at the end of the testnet, and the payout it feeds.
+- **Payout** of the points credited to public accounts.
 - **The launch slot and the period lengths** are passed to the oracle and every operator, not fixed
   anywhere on chain.
 - **A devnet and an operator CLI**, in place of the referral program's.

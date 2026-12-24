@@ -21,7 +21,7 @@ use participation_oracle::{
 };
 use participation_wallet::{
     ClaimedRecord,
-    lez::{FeePayer, points},
+    lez::{FeePayer, points, public_points},
     vouchers::MasterKey,
 };
 use url::Url;
@@ -162,7 +162,7 @@ async fn assert_published_from_node(
 }
 
 /// The operator pastes the node's voucher master key: it opens every voucher of periods 0 and 1,
-/// and period 0's claim into a fresh participant for one point each.
+/// and period 0's claim into a fresh participant, crediting a fresh recipient, for one point each.
 async fn claim_with_the_master_key(
     ctx: &mut TestContext,
     node: &BedrockNode,
@@ -193,6 +193,7 @@ async fn claim_with_the_master_key(
         })
         .collect();
     let participant = new_account(ctx, true, None).await?;
+    let recipient = new_account(ctx, false, None).await?;
     let payer = ctx.existing_public_accounts()[1];
     let record_path = std::env::temp_dir().join(format!(
         "participation-e2e-master-key-{}",
@@ -202,7 +203,7 @@ async fn claim_with_the_master_key(
     let report = claim_into(
         ctx,
         program,
-        &Participant::new(participant, Some(FeePayer::Public(payer))),
+        &Participant::new(participant, recipient, Some(FeePayer::Public(payer))),
         &mut ClaimedRecord::open(&record_path)?,
         FIRST_PERIOD,
         &tree,
@@ -214,6 +215,10 @@ async fn claim_with_the_master_key(
     let expected = u32::try_from(found.len())?;
     assert_eq!(
         points(ctx.wallet(), program, participant).await?,
+        [(FIRST_PERIOD, expected)].into()
+    );
+    assert_eq!(
+        public_points(ctx.wallet(), program, recipient).await?,
         [(FIRST_PERIOD, expected)].into()
     );
     Ok(())

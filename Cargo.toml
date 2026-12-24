@@ -50,6 +50,7 @@ anyhow = "1.0.98"
 ark-bn254 = { version = "0.5", default-features = false, features = ["scalar_field"] }
 ark-ff = { version = "0.5", default-features = false }
 borsh = "1.5.7"
+bs58 = "0.5.1"
 clap = { version = "4.5.42", features = ["derive", "env"] }
 ed25519-dalek = { version = "2.2.0", default-features = false }
 futures = "0.3.31"

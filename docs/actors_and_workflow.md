@@ -10,12 +10,16 @@ An actor is `(account, program)`, and its state is the program's slot in that ac
 | --- | --- | --- | --- | --- | --- |
 | Period | PDA of `period` | public | `PeriodState` | `Publish` (root call, signed by the oracle key); `Claim` (from participant); `ConfirmPublished` (from a period); the clock's `Reply` | `Spend` → nullifier; `ConfirmPublished` → its predecessor; `ReadBlockId` → the clock |
 | Nullifier | PDA of `nf` | public | `Spent` | `Spend` (from period) | nothing |
-| Participant | user's private account | private | `ParticipationState` | `ProveClaim` (root call) | `Claim` → period |
+| Participant | user's private account | private | `ParticipationState` | `ProveClaim` (root call) | `Claim` → period; `Credit` → recipient |
+| Recipient | a public account the user chooses | public | `PublicPoints` | `Credit` (from participant, with the recipient's grant) | nothing |
 
 ```
  Publish                                  Claim                            Spend
  (root call, oracle-signed) ──▶ period ◀────────── participant     period ─────────▶ nullifier
                                (PDA)     (root call, private)                (one per nf, PDA)
+                                                     │ Credit
+                                                     ▼
+                                                 recipient (public, signs)
 ```
 
 There is no oracle actor. The oracle is a hardcoded public key, `ORACLE_PUBLIC_KEY`, and the period actor checks its signature on each publication. The period actor reads LEZ's clock program (`clock_core`) for the block a publication lands in: it sends `ReadBlockId { granularity: 1 }`, and the clock replies to it in the same transaction.
@@ -25,11 +29,11 @@ There is no oracle actor. The oracle is a hardcoded public key, `ORACLE_PUBLIC_K
 1. **Blocks are produced.** Each block a node produces carries a voucher commitment. The node's wallet keeps the voucher's secret.
 2. **The oracle publishes the period.** Once the period's LEZ blocks are past, the oracle builds a Merkle tree of the voucher commitments Bedrock has finalized since the previous period's, signs its root with the slot of the last block it took and the claim window, and anyone submits `Publish` to the period actor. The period actor reads the clock: the window runs from that block. The oracle shares each commitment's Merkle path with wallets.
 3. **(Unexpected) The oracle fixes the period.** Another signed `Publish` replaces the root, for example to add missed vouchers, and restarts the window from the clock at the fix. Fixes shouldn't happen in normal operation, but aren't limited.
-4. **The user claims.** The wallet sends `ProveClaim` (secrets and paths) to the user's private participant actor. Inside the proof, the participant checks each voucher is in the tree, adds one point per voucher to its own state, and sends `Claim` (nullifiers only) to the period actor.
+4. **The user claims.** The wallet sends `ProveClaim` (secrets and paths, a public recipient and its initial key, and the node's peer id) to the user's private participant actor. Inside the proof, the participant checks each voucher is in the tree, records one point per voucher and the peer id in its own state, sends `Claim` (nullifiers only) to the period actor, and sends `Credit` to the recipient's actor, which must sign.
 5. **The vouchers are spent.** The period actor checks the root is current and sends `Spend` to one nullifier actor per voucher. A voucher already claimed fails here, and the whole claim reverts.
-6. **Points accumulate privately**, per period, in the participant's state. Only the nullifiers and the period are public.
+6. **Points accumulate** privately, per period, in the participant's state, with its peer id; and publicly, per period, in the recipient's. The nullifiers, the period, the recipient and the points credited to it are public; the participant and its vouchers are not.
 7. **The period's claims end** a period and the grace after its publication: claims and fixes carry a block validity window ending at that block, so the sequencer includes none at or after it.
-8. **At the end of the testnet, the user redeems** by opening the participant account to show its points (deferred).
+8. **The points are paid out** from the recipients' public totals (deferred).
 
 Section *Workflows* below gives each step in detail.
 
@@ -60,15 +64,24 @@ pub struct Opening { pub secret: VoucherSecret, pub path: MerklePath }
 pub enum Message {
     // anyone → period, signed by the oracle key
     Publish { period: Period, published: Published, signature: Signature },
-    // wallet → participant (private)
-    ProveClaim { period: Period, root: MerkleNode, leaf_count: MerkleIndex, openings: Vec<Opening> },
+    // wallet → participant (private); `recipient` is the public account of `recipient_key`, and signs
+    ProveClaim {
+        period: Period, root: MerkleNode, leaf_count: MerkleIndex, openings: Vec<Opening>,
+        recipient: AccountId, recipient_key: SigningKeyState, peer_id: PeerId,
+    },
     // participant → period (crosses to public)
     Claim { period: Period, root: MerkleNode, leaf_count: MerkleIndex, nullifiers: Vec<Nullifier> },
     // period → nullifier
     Spend { period: Period },
     // period → its predecessor, on a first publication: refused unless the predecessor is published
     ConfirmPublished { period: Period },
+    // participant → the recipient's actor (crosses to public), carrying the recipient's grant
+    Credit { period: Period, points: Points },
 }
+
+/// A Bedrock node's libp2p peer id, as its operator declares it: 1 to `MAX_PEER_ID_LEN` (64) bytes,
+/// never checked.
+pub struct PeerId(pub Vec<u8>);
 
 /// What a publication puts on chain for a period, all of it signed by the oracle.
 pub struct Published {
@@ -224,8 +237,11 @@ impl PeriodState {
 #[derive(BorshSerialize, BorshDeserialize)]
 pub struct Spent { pub period: Period }
 
+#[derive(BorshSerialize, BorshDeserialize)]
+pub struct ParticipationState { pub peer_id: PeerId, pub points: BTreeMap<Period, Points> }
+
 #[derive(BorshSerialize, BorshDeserialize, Default)]
-pub struct ParticipationState { pub points: BTreeMap<Period, Points> }
+pub struct PublicPoints { pub points: BTreeMap<Period, Points> }
 
 /// Decodes a state slot; `None` when empty. Panics on trailing bytes.
 pub fn decode<T: BorshDeserialize>(state: &[u8]) -> Option<T>;
@@ -253,7 +269,11 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
         Message::Claim { period, root, leaf_count, nullifiers } => period::claim(input, period, root, leaf_count, nullifiers),
         Message::Spend { period } => nullifier::spend(input, period),
         Message::ConfirmPublished { period } => period::confirm_published(input, period),
-        Message::ProveClaim { period, root, leaf_count, openings } => participant::prove_claim(input, period, root, leaf_count, &openings),
+        Message::ProveClaim { period, root, leaf_count, openings, recipient, recipient_key, peer_id } => participant::prove_claim(
+            input,
+            participant::Claim { period, root, leaf_count, openings: &openings, recipient, recipient_key, peer_id },
+        ),
+        Message::Credit { period, points } => recipient::credit(input, period, points),
     }
 }
 ```
@@ -466,32 +486,56 @@ It doesn't use `write_once`: that accepts a second write of identical data, whic
 
 **Identity:** `(private account, program)`, the user's private account under this program. Any private account the user owns; a user may use one or several.
 
-**State:** `ParticipationState { points: BTreeMap<Period, Points> }`; empty until the first claim.
+**State:** `ParticipationState { peer_id, points: BTreeMap<Period, Points> }`; empty until the first claim, which fixes the peer id: a later claim for another peer fails.
 
 **Why it's private:** it receives the voucher secrets and Merkle paths. Run privately, they stay in the proof, and only the `Claim` it sends crosses to the public side.
 
 ```rust
 // participant.rs
-use std::collections::BTreeSet;
+//! The participant actor: the user's private account, opening vouchers and crediting the points
+//! to a public recipient in the same transaction.
+//!
+//! It can't tell whether it runs privately: a wallet must only send it `ProveClaim` in a
+//! privacy-preserving transaction rooted at a private account, or the voucher secrets are public.
 
-use lee_core::program::{ReceiveInput, Response, SyncMessage};
+use std::collections::{BTreeMap, BTreeSet};
+
+use lee_core::{
+    account::{AccountId, Actor},
+    program::{ReceiveInput, Response, SyncMessage},
+    signing_key::SigningKeyState,
+};
 use participation_core::{
-    MAX_CLAIM_VOUCHERS, MerkleIndex, MerkleNode, Message, Opening, ParticipationState, Period,
-    Points,
+    MAX_CLAIM_VOUCHERS, MAX_PEER_ID_LEN, MerkleIndex, MerkleNode, Message, Opening,
+    ParticipationState, PeerId, Period, Points,
     actors::period_actor,
     decode, encode, merkle,
     voucher::{nullifier, voucher_commitment},
 };
 
-/// Opens each voucher against the period's root and adds a point per voucher, then sends the
-/// period actor the nullifiers alone.
-pub fn prove_claim(
-    input: &ReceiveInput,
-    period: Period,
-    root: MerkleNode,
-    leaf_count: MerkleIndex,
-    openings: &[Opening],
-) -> Response {
+/// A `ProveClaim`'s fields.
+pub struct Claim<'openings> {
+    pub period: Period,
+    pub root: MerkleNode,
+    pub leaf_count: MerkleIndex,
+    pub openings: &'openings [Opening],
+    pub recipient: AccountId,
+    pub recipient_key: SigningKeyState,
+    pub peer_id: PeerId,
+}
+
+/// Opens each voucher against the period's root and records a point per voucher, then sends the
+/// period actor the nullifiers alone and credits the points to the recipient.
+pub fn prove_claim(input: &ReceiveInput, claim: Claim<'_>) -> Response {
+    let Claim {
+        period,
+        root,
+        leaf_count,
+        openings,
+        recipient,
+        recipient_key,
+        peer_id,
+    } = claim;
     assert!(input.from.is_none(), "a claim is only called directly");
     assert!(
         input.is_authorized(),
@@ -500,6 +544,15 @@ pub fn prove_claim(
     assert!(
         (1..=MAX_CLAIM_VOUCHERS).contains(&openings.len()),
         "a claim opens 1 to {MAX_CLAIM_VOUCHERS} vouchers"
+    );
+    assert!(
+        (1..=MAX_PEER_ID_LEN).contains(&peer_id.0.len()),
+        "a peer id is 1 to {MAX_PEER_ID_LEN} bytes"
+    );
+    assert_eq!(
+        AccountId::for_initial_key(&recipient_key),
+        Some(recipient),
+        "the recipient must be the public account of its initial key"
     );
 
     let mut nullifiers = BTreeSet::new();
@@ -517,25 +570,88 @@ pub fn prove_claim(
         );
     }
 
-    let mut state: ParticipationState = decode(&input.pre_state).unwrap_or_default();
+    let mut state = match decode::<ParticipationState>(&input.pre_state) {
+        Some(state) => {
+            assert_eq!(
+                state.peer_id, peer_id,
+                "the participant claims for another peer"
+            );
+            state
+        }
+        None => ParticipationState {
+            peer_id,
+            points: BTreeMap::new(),
+        },
+    };
     let earned = Points::try_from(nullifiers.len()).expect("a claim's points fit in Points");
     let total = state.points.entry(period).or_default();
     *total = total.checked_add(earned).expect("points fit in Points");
 
     let program = input.receiver.program_account_id;
-    Response::set_state(encode(&state)).send(SyncMessage::new(
-        period_actor(program, period),
-        &Message::Claim {
-            period,
-            root,
-            leaf_count,
-            nullifiers: nullifiers.into_iter().collect(),
-        },
-    ))
+    let to = Actor::new(recipient, program);
+    Response::set_state(encode(&state))
+        .send(SyncMessage::new(
+            period_actor(program, period),
+            &Message::Claim {
+                period,
+                root,
+                leaf_count,
+                nullifiers: nullifiers.into_iter().collect(),
+            },
+        ))
+        .send(
+            SyncMessage::new(
+                to,
+                &Message::Credit {
+                    period,
+                    points: earned,
+                },
+            )
+            .with_grants([to]),
+        )
 }
 ```
 
 The handler can't tell whether it is running privately. If a wallet sent `ProveClaim` to a public account's actor, the secrets would be published. The wallet must only ever send it as a privacy-preserving transaction rooted at a private account.
+
+The recipient check, `AccountId::for_initial_key(&recipient_key) == Some(recipient)`, means the recipient is a public account with its own initial key: never a PDA, such as a period actor, nor a private account. The `Credit` carries the recipient's grant, which the recipient holds only by signing the transaction, so no claim can credit an account that didn't ask for it.
+
+## Recipient actor
+
+**Identity:** `(public account, program)`, any public account the user chooses, which signs the claim. It may be fresh for each claim, or reused across claims, participants and periods; it need not exist on chain beforehand.
+
+**State:** `PublicPoints { points: BTreeMap<Period, Points> }`; empty until first credited. Public, for a leaderboard.
+
+```rust
+// recipient.rs
+//! The recipient: a public account's actor, holding the points credited to it per period.
+//!
+//! `Credit` must only ever be sent by `prove_claim`, in the transaction whose period `Claim` bounds
+//! it by the period's deadline.
+
+use lee_core::program::{ReceiveInput, Response};
+use participation_core::{Period, Points, PublicPoints, decode, encode};
+
+/// Adds a claim's points to the recipient's for `period`; the recipient must have authorized them.
+pub fn credit(input: &ReceiveInput, period: Period, points: Points) -> Response {
+    assert!(
+        input.from_own_program(),
+        "only a participant credits claimed points"
+    );
+    assert!(
+        input.is_authorized(),
+        "the recipient must authorize the points it receives"
+    );
+    let mut state: PublicPoints = decode(&input.pre_state).unwrap_or_default();
+    let total = state.points.entry(period).or_default();
+    *total = total
+        .checked_add(points)
+        .expect("public points fit in Points");
+    Response::set_state(encode(&state))
+}
+```
+
+The credit lands in the claim's transaction, so the claim's block validity window bounds it too: a claim past its period's deadline reverts whole, its credit with it.
 
 ## Trust between actors
 
@@ -547,8 +663,9 @@ The handler can't tell whether it is running privately. If a wallet sent `ProveC
 | Period (the clock's `Reply`) | from `clock_actor()` | the clock replies only to its sender, and only a period actor of this program sends it `ReadBlockId` |
 | Nullifier | from any actor of this program; empty state | only `period::claim` sends `Spend`, after checking the root |
 | Participant | root call, authorized | the private account's owner |
+| Recipient | from any actor of this program; authorized | only `participant::prove_claim` sends `Credit`, after verifying every opening, with the recipient's grant |
 
-The two "only X sends Y" rules are properties of the program's code, not of the runtime. Any change that makes another handler send `Claim` or `Spend` breaks soundness.
+The "only X sends Y" rules are properties of the program's code, not of the runtime. Any change that makes another handler send `Claim`, `Spend` or `Credit` breaks soundness.
 
 ## Workflows
 
@@ -592,26 +709,28 @@ The wallet is given, for each voucher, its Merkle path, plus the root and leaf c
 1. Read the period actor: `PeriodState { published, .. }`. Check that its root and leaf count match those given; if not, stop and ask for paths under the current root.
 2. For each voucher secret the user holds for this period: compute `cm` and `nf`, and check `cm`'s path against the root; if any fails, stop before proving anything. Drop repeated vouchers, and skip those the wallet's local record shows claimed. The wallet doesn't ask the network about a nullifier before claiming it: that would show the node which nullifiers this client holds.
 3. Split the remaining openings into batches of at most `MAX_CLAIM_VOUCHERS`.
-4. For each batch, one privacy-preserving transaction rooted at the participant actor, presented blinded with a fresh factor (presented canonically, its account id would appear in the public `Claim`), each waiting for the previous one (every claim replaces the participant's private commitment). The transaction declares the participant as a private signer for the participation program; the period actor and each of the batch's nullifier actors as public non-signing accounts; and the fee payer. Declaring is required for every public actor the transaction touches; the nullifier actors, being new, must also be admitted, which the period actor's seeds do.
+4. For each batch, one privacy-preserving transaction rooted at the participant actor, presented blinded with a fresh factor (presented canonically, its account id would appear in the public `Claim`), each waiting for the previous one (every claim replaces the participant's private commitment). The transaction declares the participant as a private signer for the participation program; the period actor and each of the batch's nullifier actors as public non-signing accounts; the recipient's actor, signing; and the fee payer. Declaring is required for every public actor the transaction touches; the nullifier actors, being new, must also be admitted, which the period actor's seeds do.
 
 On-chain, per batch:
 
 ```
                        ┌──────────────── private (inside the proof) ────────────────┐
-wallet ─ ProveClaim ─▶ │ participant: verify k openings, k distinct nfs,             │
-  {period, root,       │              points[period] += k                            │
-   leaf_count,         └───────────────────────────┬─────────────────────────────────┘
-   openings}                                       │ Claim {period, root, leaf_count, nfs}
-                                                   ▼
-                                     period: from own program, root is current
-                                                   │ Spend {period} × k
-                                                   ▼
-                                     nullifier(nf_i): from own program, empty → Spent{period}
+wallet ─ ProveClaim ─▶ │ participant: verify k openings, k distinct nfs, recipient's │
+  {period, root,       │              key, peer id; points[period] += k               │
+   leaf_count,         └──────────────┬────────────────────────────┬─────────────────┘
+   openings,                          │ Claim {period, root,        │ Credit {period, k}
+   recipient,                         │        leaf_count, nfs}     │ + recipient's grant
+   recipient_key,                     ▼                             ▼
+   peer_id}             period: from own program,       recipient: from own program,
+                        root is current                 authorized; points[period] += k
+                                      │ Spend {period} × k
+                                      ▼
+                        nullifier(nf_i): from own program, empty → Spent{period}
 ```
 
-Any failure reverts the whole transaction, the participant's points included. If a voucher was already claimed (after a restore from seed, or from another device), the batch fails: usually while the wallet builds it, since proving runs the public part against the state it read, and as a charged revert only if the voucher was claimed between that read and inclusion. The wallet then reads the batch's nullifier actors, which the claim declared and the wallet fetched to build it, so the read tells the sequencer nothing new. It records the spent ones and resubmits the rest; if none is spent, the failure has another cause, and the wallet stops with an error instead of recording anything. A batch sent without a receipt is settled the same way: its nullifiers spent mean it landed.
+Any failure reverts the whole transaction, the participant's points and the recipient's credit included. If a voucher was already claimed (after a restore from seed, or from another device), the batch fails: usually while the wallet builds it, since proving runs the public part against the state it read, and as a charged revert only if the voucher was claimed between that read and inclusion. The wallet then reads the batch's nullifier actors, which the claim declared and the wallet fetched to build it, so the read tells the sequencer nothing new. It records the spent ones and resubmits the rest; if none is spent, the failure has another cause, and the wallet stops with an error instead of recording anything. A batch sent without a receipt is settled the same way: its nullifiers spent mean it landed.
 
-Public: the period, the root, the k nullifiers (and so k). Private: the participant's account, its points, the secrets, commitments and paths.
+Public: the period, the root, the k nullifiers (and so k), the recipient and its points. Private: the participant's account, its peer id and points, the secrets, commitments and paths.
 
 ### 5. Attempts that fail
 
@@ -622,6 +741,10 @@ Public: the period, the root, the k nullifiers (and so k). Private: the particip
 | Claim a voucher that is in two periods' trees, a second time | nullifier | the nullifier doesn't depend on the period |
 | Claim against a root a fix replaced | period | root isn't current |
 | Claim a voucher not in the tree, or a padding leaf | participant | path doesn't verify; index ≥ `leaf_count` |
+| Claim for a peer other than the participant's first | participant | the peer id is fixed by the first claim |
+| Credit a recipient that isn't its key's public account (a PDA, a private account, another key) | participant | `for_initial_key` doesn't match |
+| Credit a recipient that didn't sign | runtime | the `Credit`'s grant isn't held |
+| Send `Credit` directly | recipient | not from the program's own actor |
 | Send `Claim` or `Spend` directly | period / nullifier | not from the program's own actor |
 | Publish or correct without the oracle key | period | signature doesn't verify |
 | Resend an earlier signed publication, or use one on another deployment | period | the signature covers the revision and the program |
@@ -632,14 +755,14 @@ Public: the period, the root, the k nullifiers (and so k). Private: the particip
 
 ### 6. Read points (user)
 
-The wallet syncs the participant's private account and decodes `ParticipationState`. No network call is needed beyond the sync.
+The wallet syncs the participant's private account and decodes `ParticipationState`: its peer id and points per period. No network call is needed beyond the sync. A recipient's points are public: anyone reads the recipient's actor and decodes `PublicPoints`.
 
-### 7. Redeem (end of testnet, deferred)
+### 7. Payout (deferred)
 
-The user opens the participant's private account to get paid. The opening must prove the account's current state, not an earlier commitment with fewer points, and must count only once. The design depends on the payout process; see *Deferred* in the implementation plan.
+Points are paid out from the recipients' public totals. The design depends on the payout process; see *Deferred* in the implementation plan.
 
 ## Points to check in review
 
-- **Admission of public PDAs.** `v0.4.1` delivers to a public account only if it exists, the sending program attaches a seed deriving it, or the transaction carries `PublicAccountEvidence::Pda` for it. So `Publish` always carries the period's PDA evidence (used only on a first publication), and `Spend`'s `with_pda_seeds` is required, since every nullifier PDA is new. Separately, every public actor a transaction touches must be declared in it: the period actors and the clock in `Publish`, and the period and nullifier actors in a claim. Commit 1's check 2 confirms both.
+- **Admission of public PDAs.** `v0.4.1` delivers to a public account only if it exists, the sending program attaches a seed deriving it, or the transaction carries `PublicAccountEvidence::Pda` for it. So `Publish` always carries the period's PDA evidence (used only on a first publication), and `Spend`'s `with_pda_seeds` is required, since every nullifier PDA is new. Separately, every public actor a transaction touches must be declared in it: the period actors and the clock in `Publish`, and the period, nullifier and recipient actors in a claim. Commit 1's check 2 confirms both.
 - **`from_own_program()` for a message from a private actor.** Settled by reading `v0.4.1`: the executor sets a private sender's program id to the program that ran, and the prover can only blind its account id. Commit 1's spike confirms it by running it.
 - **The participant's points use the same period numbering as the oracle.** Nothing stops a user claiming into the same participant from many periods; that's intended.

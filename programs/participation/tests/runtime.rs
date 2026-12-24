@@ -18,18 +18,22 @@ use lee::{
     privacy_preserving_transaction::{circuit::ProgramCatalog, message::Message as PrivateMessage},
     program::Program,
     public_transaction,
-    test_utils::{TestPrivateKeys, init_witness, no_seal, privacy_witness_for, signed_by},
+    test_utils::{
+        TestPrivateKeys, TestSigner, init_witness, no_seal, privacy_witness_for, signed_by,
+        signer_nonces, update_witness,
+    },
 };
 use lee_core::{
-    AuthorizationSecretKey, PrivateWitness, ProvingInput, RootCall,
-    account::{Account, AccountId, ActorState},
+    AuthorizationSecretKey, Commitment, PrivateWitness, ProvingInput, RootCall,
+    account::{Account, AccountId, ActorState, Nonce},
     execution_state::{ExecutionError, PublicExecutionContext, TransactionEntry},
+    signing_key::SigningKeyState,
 };
 use participation_core::{
-    FIRST_PERIOD, Height, MerkleIndex, MerkleNode, Message, Nullifier, Opening, Period,
-    PeriodState, Published, Revision, Spent, VoucherSecret,
+    FIRST_PERIOD, Height, MerkleIndex, MerkleNode, Message, Nullifier, Opening, ParticipationState,
+    PeerId, Period, PeriodState, Points, PublicPoints, Published, Revision, Spent, VoucherSecret,
     actors::{nullifier_actor, period_actor, period_seed},
-    decode,
+    decode, encode,
     merkle::MerkleTree,
     oracle::{Publication, publication_message},
     predecessor,
@@ -38,17 +42,39 @@ use participation_core::{
 
 const ORACLE_SEED: [u8; 32] = [1; 32];
 const BLINDING: [u8; 32] = [42; 32];
+static RECIPIENT: TestSigner = TestSigner::new(0x5e);
 /// A short claim window, in blocks.
 const WINDOW: Height = 12;
 /// The clock when a test starts.
 const START: Height = 100;
 
+/// Who a claim credits: the account named, the initial key it gives for it, and who signs.
+struct Recipient<'signer> {
+    account_id: AccountId,
+    key: SigningKeyState,
+    signer: Option<&'signer TestSigner>,
+}
+
+impl Recipient<'_> {
+    fn signing(signer: &TestSigner) -> Recipient<'_> {
+        Recipient {
+            account_id: signer.account_id(),
+            key: signer.key_state(Nonce(0)),
+            signer: Some(signer),
+        }
+    }
+}
+
 struct Claim<'claim> {
     keys: TestPrivateKeys,
+    /// The participant's committed account, or `None` for a fresh one.
+    account: Option<Account>,
     period: Period,
     tree: &'claim MerkleTree,
     secrets: &'claim [VoucherSecret],
     indices: &'claim [MerkleIndex],
+    recipient: Recipient<'claim>,
+    peer_id: PeerId,
 }
 
 impl Claim<'_> {
@@ -59,8 +85,31 @@ impl Claim<'_> {
             .collect()
     }
 
+    fn participant_witness(&self, state: &V03State) -> PrivateWitness {
+        let witness = self.account.as_ref().map_or_else(
+            || init_witness(&self.keys),
+            |account| {
+                update_witness(
+                    &self.keys,
+                    account.clone(),
+                    state
+                        .get_proof_for_commitment(&Commitment::new(
+                            &self.keys.account_id(),
+                            account,
+                        ))
+                        .expect("the participant is committed"),
+                )
+            },
+        );
+        PrivateWitness {
+            address_openings: BTreeSet::from([BLINDING]),
+            signer_programs: BTreeSet::from([program_id()]),
+            ..witness
+        }
+    }
+
     /// Proves the claim as a wallet would: the participant blinded and signing for the program, the
-    /// period and every nullifier actor declared, and the period's live state simulated.
+    /// period, every nullifier actor and the recipient declared, and their live states simulated.
     fn prove(
         &self,
         state: &V03State,
@@ -68,6 +117,7 @@ impl Claim<'_> {
     ) -> Result<PrivacyPreservingTransaction, LeeError> {
         let participant = Actor::new(self.keys.account_id(), program_id());
         let period = period_actor(program_id(), self.period);
+        let to = Actor::new(self.recipient.account_id, program_id());
         let openings: Vec<Opening> = self
             .indices
             .iter()
@@ -81,6 +131,9 @@ impl Claim<'_> {
             root: self.tree.root(),
             leaf_count: self.tree.leaf_count(),
             openings,
+            recipient: self.recipient.account_id,
+            recipient_key: self.recipient.key,
+            peer_id: self.peer_id.clone(),
         };
         let public_actors: Vec<Actor> = std::iter::once(period)
             .chain(
@@ -89,32 +142,39 @@ impl Claim<'_> {
                     .take(declared_nullifiers)
                     .map(|nf| nullifier_actor(program_id(), nf)),
             )
+            .chain(std::iter::once(to))
             .collect();
-        let period_state = state
-            .get_account_by_id(period.account_id)
-            .data
-            .actor_state(program_id())
-            .clone();
+        let signers: Vec<&TestSigner> = self.recipient.signer.into_iter().collect();
+        let signer_ids: Vec<AccountId> = signers.iter().map(|key| key.account_id()).collect();
         let input = ProvingInput {
             claims: Vec::new(),
             root: TransactionEntry::Sync(RootCall {
                 to: participant,
                 message: borsh::to_vec(&message).unwrap(),
             }),
-            public_context: PublicExecutionContext::new(signed_by(public_actors, []), []),
-            private_witnesses: vec![PrivateWitness {
-                address_openings: BTreeSet::from([BLINDING]),
-                signer_programs: BTreeSet::from([program_id()]),
-                ..init_witness(&self.keys)
-            }],
+            public_context: PublicExecutionContext::new(
+                signed_by(public_actors, signer_ids.iter().copied()),
+                signer_ids.iter().copied(),
+            ),
+            private_witnesses: vec![self.participant_witness(state)],
             dummy_inputs: Vec::new(),
             ciphertext_padding: None,
             recoveries: Vec::new(),
             private_promotions: BTreeSet::new(),
             fee: None,
         };
+        let live = |actor: Actor| {
+            (
+                actor,
+                state
+                    .get_account_by_id(actor.account_id)
+                    .data
+                    .actor_state(program_id())
+                    .clone(),
+            )
+        };
         let simulation = Simulation {
-            public_actor_states: HashMap::from([(period, ActorState::from(period_state.to_vec()))]),
+            public_actor_states: HashMap::from([live(period), live(to)]),
             admitted_accounts: None,
         };
         let (output, proof) = execute_and_prove(
@@ -125,8 +185,15 @@ impl Claim<'_> {
             |_, _| false,
             no_seal,
         )?;
-        let tx_message = PrivateMessage::from_circuit_output(BTreeMap::new(), output);
-        let witness_set = privacy_witness_for(&tx_message, proof, &[]);
+        let nonces = signer_nonces(
+            &signers,
+            signers
+                .iter()
+                .map(|key| state.get_account_by_id(key.account_id()).nonce)
+                .collect(),
+        );
+        let tx_message = PrivateMessage::from_circuit_output(nonces, output);
+        let witness_set = privacy_witness_for(&tx_message, proof, &signers);
         Ok(PrivacyPreservingTransaction::new(tx_message, witness_set))
     }
 
@@ -142,6 +209,51 @@ impl Claim<'_> {
                 .transition_from_privacy_preserving_transaction(&tx, block, 0)
                 .is_ok()
         })
+    }
+
+    /// The participant's account once this claim has landed.
+    fn followed(&self) -> Account {
+        let account = self.account.clone().unwrap_or_default();
+        let mut record = decode::<ParticipationState>(account.data.actor_state(program_id()))
+            .unwrap_or_else(|| ParticipationState {
+                peer_id: self.peer_id.clone(),
+                points: BTreeMap::new(),
+            });
+        let total = record.points.entry(self.period).or_default();
+        *total = total
+            .checked_add(Points::try_from(self.indices.len()).unwrap())
+            .unwrap();
+        Account {
+            nonce: account
+                .nonce
+                .private_account_nonce_increment(&self.keys.nsk()),
+            ..account
+        }
+        .with_actor_state(program_id(), ActorState::from(encode(&record)))
+    }
+}
+
+fn peer() -> PeerId {
+    PeerId(vec![0, 36, 8, 1, 18, 32])
+}
+
+/// A fresh participant's claim of `indices` in `period`, crediting `RECIPIENT`, which signs.
+fn claim<'claim>(
+    keys: TestPrivateKeys,
+    period: Period,
+    tree: &'claim MerkleTree,
+    secrets: &'claim [VoucherSecret],
+    indices: &'claim [MerkleIndex],
+) -> Claim<'claim> {
+    Claim {
+        keys,
+        account: None,
+        period,
+        tree,
+        secrets,
+        indices,
+        recipient: Recipient::signing(&RECIPIENT),
+        peer_id: peer(),
     }
 }
 
@@ -415,19 +527,32 @@ fn spent(state: &V03State, nf: &Nullifier) -> Option<Spent> {
     )
 }
 
+fn public_points(state: &V03State, recipient: AccountId) -> Option<PublicPoints> {
+    decode(
+        state
+            .get_account_by_id(recipient)
+            .data
+            .actor_state(program_id()),
+    )
+}
+
+fn credited(points: &[(Period, Points)]) -> PublicPoints {
+    PublicPoints {
+        points: points.iter().copied().collect(),
+    }
+}
+
 #[test]
-fn a_claim_spends_each_voucher_and_hides_the_participant() {
+fn a_claim_spends_each_voucher_credits_a_fresh_recipient_and_hides_the_participant() {
     let mut state = state();
     let secrets: Vec<_> = (1..=4).map(secret).collect();
     let tree = tree(&secrets);
     publish(&mut state, 3, 0, &tree);
-    let claim = Claim {
-        keys: keys(1),
-        period: 3,
-        tree: &tree,
-        secrets: &secrets,
-        indices: &[0, 2],
-    };
+    assert_eq!(
+        state.get_account_by_id(RECIPIENT.account_id()),
+        Account::default()
+    );
+    let claim = claim(keys(1), 3, &tree, &secrets, &[0, 2]);
 
     let tx = claim.prove(&state, 2).unwrap();
     let crossings: Vec<_> = tx
@@ -443,9 +568,12 @@ fn a_claim_spends_each_voucher_and_hides_the_participant() {
             }
         })
         .collect();
-    assert_eq!(crossings.len(), 1);
-    assert_ne!(crossings[0].account_id, claim.keys.account_id());
-    assert_eq!(crossings[0].program_account_id, program_id());
+    // The claim to the period and the credit to the recipient, both from the blinded participant.
+    assert_eq!(crossings.len(), 2);
+    for from in crossings {
+        assert_ne!(from.account_id, claim.keys.account_id());
+        assert_eq!(from.program_account_id, program_id());
+    }
 
     state
         .transition_from_privacy_preserving_transaction(&tx, 1, 0)
@@ -454,7 +582,73 @@ fn a_claim_spends_each_voucher_and_hides_the_participant() {
         assert_eq!(spent(&state, &nf), Some(Spent { period: 3 }));
     }
     assert_eq!(spent(&state, &nullifier(&secrets[1])), None);
-    assert_eq!(period_state(&state, 3).unwrap().published.root, tree.root());
+    assert_eq!(
+        public_points(&state, RECIPIENT.account_id()),
+        Some(credited(&[(3, 2)]))
+    );
+    assert!(
+        state
+            .get_proof_for_commitment(&Commitment::new(
+                &claim.keys.account_id(),
+                &claim.followed()
+            ))
+            .is_some(),
+        "the participant's record of the peer and its points is committed"
+    );
+}
+
+#[test]
+fn a_participants_next_claims_add_to_its_record_and_the_recipients_periods() {
+    let mut state = state();
+    let secrets: Vec<_> = (1..=4).map(secret).collect();
+    let tree = tree(&secrets);
+    publish(&mut state, 3, 0, &tree);
+    publish(&mut state, 4, 0, &tree);
+    let first = claim(keys(1), 3, &tree, &secrets, &[0]);
+    assert!(first.submit(&mut state));
+
+    let second = Claim {
+        account: Some(first.followed()),
+        ..claim(keys(1), 3, &tree, &secrets, &[1, 2])
+    };
+    assert!(second.submit(&mut state));
+    let third = Claim {
+        account: Some(second.followed()),
+        ..claim(keys(1), 4, &tree, &secrets, &[3])
+    };
+    assert!(third.submit(&mut state));
+
+    let last = third.followed();
+    assert_eq!(
+        decode::<ParticipationState>(last.data.actor_state(program_id())),
+        Some(ParticipationState {
+            peer_id: peer(),
+            points: [(3, 3), (4, 1)].into(),
+        })
+    );
+    assert!(
+        state
+            .get_proof_for_commitment(&Commitment::new(&keys(1).account_id(), &last))
+            .is_some()
+    );
+    assert_eq!(
+        public_points(&state, RECIPIENT.account_id()),
+        Some(credited(&[(3, 3), (4, 1)]))
+    );
+}
+
+#[test]
+fn credits_from_different_participants_add_up_at_a_reused_recipient() {
+    let mut state = state();
+    let secrets: Vec<_> = (1..=4).map(secret).collect();
+    let tree = tree(&secrets);
+    publish(&mut state, 3, 0, &tree);
+    assert!(claim(keys(1), 3, &tree, &secrets, &[0, 1]).submit(&mut state));
+    assert!(claim(keys(2), 3, &tree, &secrets, &[2]).submit(&mut state));
+    assert_eq!(
+        public_points(&state, RECIPIENT.account_id()),
+        Some(credited(&[(3, 3)]))
+    );
 }
 
 #[test]
@@ -463,25 +657,10 @@ fn a_spent_voucher_reverts_the_whole_claim() {
     let secrets: Vec<_> = (1..=4).map(secret).collect();
     let tree = tree(&secrets);
     publish(&mut state, 3, 0, &tree);
-    assert!(
-        Claim {
-            keys: keys(1),
-            period: 3,
-            tree: &tree,
-            secrets: &secrets,
-            indices: &[0]
-        }
-        .submit(&mut state)
-    );
+    assert!(claim(keys(1), 3, &tree, &secrets, &[0]).submit(&mut state));
 
     let commitments = state.commitment_root();
-    let again = Claim {
-        keys: keys(2),
-        period: 3,
-        tree: &tree,
-        secrets: &secrets,
-        indices: &[1, 0],
-    };
+    let again = claim(keys(2), 3, &tree, &secrets, &[1, 0]);
     assert!(!again.submit(&mut state));
     assert_eq!(spent(&state, &nullifier(&secrets[1])), None);
     assert_eq!(state.commitment_root(), commitments);
@@ -494,48 +673,12 @@ fn a_fix_supersedes_old_claims_and_adds_missed_vouchers() {
     let first = tree(&secrets[..3]);
     let fixed = tree(&secrets);
     publish(&mut state, 3, 0, &first);
-    assert!(
-        Claim {
-            keys: keys(1),
-            period: 3,
-            tree: &first,
-            secrets: &secrets,
-            indices: &[0]
-        }
-        .submit(&mut state)
-    );
+    assert!(claim(keys(1), 3, &first, &secrets, &[0]).submit(&mut state));
     publish(&mut state, 3, 1, &fixed);
 
-    assert!(
-        !Claim {
-            keys: keys(2),
-            period: 3,
-            tree: &first,
-            secrets: &secrets,
-            indices: &[1]
-        }
-        .submit(&mut state)
-    );
-    assert!(
-        !Claim {
-            keys: keys(3),
-            period: 3,
-            tree: &fixed,
-            secrets: &secrets,
-            indices: &[0]
-        }
-        .submit(&mut state)
-    );
-    assert!(
-        Claim {
-            keys: keys(4),
-            period: 3,
-            tree: &fixed,
-            secrets: &secrets,
-            indices: &[3]
-        }
-        .submit(&mut state)
-    );
+    assert!(!claim(keys(2), 3, &first, &secrets, &[1]).submit(&mut state));
+    assert!(!claim(keys(3), 3, &fixed, &secrets, &[0]).submit(&mut state));
+    assert!(claim(keys(4), 3, &fixed, &secrets, &[3]).submit(&mut state));
 }
 
 #[test]
@@ -546,26 +689,8 @@ fn a_voucher_in_two_periods_counts_once() {
     publish(&mut state, 3, 0, &tree);
     publish(&mut state, 4, 0, &tree);
 
-    assert!(
-        Claim {
-            keys: keys(1),
-            period: 3,
-            tree: &tree,
-            secrets: &secrets,
-            indices: &[0]
-        }
-        .submit(&mut state)
-    );
-    assert!(
-        !Claim {
-            keys: keys(2),
-            period: 4,
-            tree: &tree,
-            secrets: &secrets,
-            indices: &[0]
-        }
-        .submit(&mut state)
-    );
+    assert!(claim(keys(1), 3, &tree, &secrets, &[0]).submit(&mut state));
+    assert!(!claim(keys(2), 4, &tree, &secrets, &[0]).submit(&mut state));
 }
 
 #[test]
@@ -574,16 +699,7 @@ fn a_claim_to_an_unpublished_period_does_not_land() {
     let secrets: Vec<_> = (1..=2).map(secret).collect();
     let tree = tree(&secrets);
 
-    assert!(
-        !Claim {
-            keys: keys(1),
-            period: 3,
-            tree: &tree,
-            secrets: &secrets,
-            indices: &[0]
-        }
-        .submit(&mut state)
-    );
+    assert!(!claim(keys(1), 3, &tree, &secrets, &[0]).submit(&mut state));
 }
 
 #[test]
@@ -592,13 +708,7 @@ fn a_claim_must_declare_every_nullifier_actor() {
     let secrets: Vec<_> = (1..=3).map(secret).collect();
     let tree = tree(&secrets);
     publish(&mut state, 3, 0, &tree);
-    let claim = Claim {
-        keys: keys(1),
-        period: 3,
-        tree: &tree,
-        secrets: &secrets,
-        indices: &[0, 1],
-    };
+    let claim = claim(keys(1), 3, &tree, &secrets, &[0, 1]);
 
     let landed = claim.prove(&state, 1).is_ok_and(|tx| {
         state
@@ -696,14 +806,7 @@ fn claim_at(
     secrets: &[VoucherSecret],
     index: &[MerkleIndex],
 ) -> bool {
-    Claim {
-        keys: keys(n),
-        period,
-        tree,
-        secrets,
-        indices: index,
-    }
-    .submit_at(state, block)
+    claim(keys(n), period, tree, secrets, index).submit_at(state, block)
 }
 
 // A period's claims and fixes land only in blocks before its deadline: the clock at publication
@@ -743,13 +846,7 @@ fn a_claim_proved_before_the_deadline_but_included_after_reverts() {
     let secrets: Vec<_> = (1..=4).map(secret).collect();
     let tree = tree(&secrets);
     publish(&mut state, 0, 0, &tree);
-    let claim = Claim {
-        keys: keys(1),
-        period: 0,
-        tree: &tree,
-        secrets: &secrets,
-        indices: &[0, 1],
-    };
+    let claim = claim(keys(1), 0, &tree, &secrets, &[0, 1]);
     let tx = claim.prove(&state, 2).unwrap();
 
     let commitments = state.commitment_root();
@@ -761,6 +858,7 @@ fn a_claim_proved_before_the_deadline_but_included_after_reverts() {
     for nf in claim.nullifiers() {
         assert_eq!(spent(&state, &nf), None);
     }
+    assert_eq!(public_points(&state, RECIPIENT.account_id()), None);
     assert_eq!(state.commitment_root(), commitments);
 }
 
@@ -869,4 +967,102 @@ fn an_empty_period_publishes_and_the_next_follows_it() {
     let tree = tree(&secrets);
     publish(&mut state, 1, 0, &tree);
     assert!(claim_at(&mut state, 1, 1, 1, &tree, &secrets, &[0]));
+}
+
+// ── The recipient ──
+
+#[test]
+fn a_claim_the_recipient_did_not_sign_fails() {
+    let mut state = state();
+    let secrets: Vec<_> = (1..=2).map(secret).collect();
+    let tree = tree(&secrets);
+    publish(&mut state, 3, 0, &tree);
+    let unsigned = Claim {
+        recipient: Recipient {
+            signer: None,
+            ..Recipient::signing(&RECIPIENT)
+        },
+        ..claim(keys(1), 3, &tree, &secrets, &[0])
+    };
+    assert!(matches!(
+        execution_error(unsigned.prove(&state, 1)),
+        ExecutionError::UnheldGrant { .. }
+    ));
+    assert_eq!(public_points(&state, RECIPIENT.account_id()), None);
+}
+
+// A period's actor is no initial key's account, so no claim can credit it and stall publication.
+#[test]
+fn a_claim_crediting_a_period_actor_fails() {
+    let mut state = state();
+    let secrets: Vec<_> = (1..=2).map(secret).collect();
+    let tree = tree(&secrets);
+    publish(&mut state, 3, 0, &tree);
+    let to_period = Claim {
+        recipient: Recipient {
+            account_id: period_actor(program_id(), 5).account_id,
+            key: RECIPIENT.key_state(Nonce(0)),
+            signer: None,
+        },
+        ..claim(keys(1), 3, &tree, &secrets, &[0])
+    };
+    assert!(to_period.prove(&state, 1).is_err());
+    assert_eq!(period_state(&state, 5), None);
+}
+
+// A private account's id is no initial key's public id: it can't be credited, even when it would
+// authorize the points.
+#[test]
+fn a_claim_crediting_a_private_account_fails() {
+    let mut state = state();
+    let secrets: Vec<_> = (1..=2).map(secret).collect();
+    let tree = tree(&secrets);
+    publish(&mut state, 3, 0, &tree);
+    let private = Claim {
+        recipient: Recipient {
+            account_id: keys(9).account_id(),
+            key: RECIPIENT.key_state(Nonce(0)),
+            signer: Some(&RECIPIENT),
+        },
+        ..claim(keys(1), 3, &tree, &secrets, &[0])
+    };
+    assert!(private.prove(&state, 1).is_err());
+    assert_eq!(spent(&state, &nullifier(&secrets[0])), None);
+}
+
+#[test]
+fn a_claim_naming_another_accounts_key_fails() {
+    let mut state = state();
+    let secrets: Vec<_> = (1..=2).map(secret).collect();
+    let tree = tree(&secrets);
+    publish(&mut state, 3, 0, &tree);
+    let mismatched = Claim {
+        recipient: Recipient {
+            key: TestSigner::new(0x6f).key_state(Nonce(0)),
+            ..Recipient::signing(&RECIPIENT)
+        },
+        ..claim(keys(1), 3, &tree, &secrets, &[0])
+    };
+    assert!(mismatched.prove(&state, 1).is_err());
+    assert_eq!(public_points(&state, RECIPIENT.account_id()), None);
+}
+
+#[test]
+fn a_credit_sent_straight_to_a_recipient_fails() {
+    let mut state = state();
+    let to = Actor::new(RECIPIENT.account_id(), program_id());
+    let tx_message = public_transaction::Message::try_new(
+        to,
+        signed_by([to], [RECIPIENT.account_id()]),
+        signer_nonces(&[&RECIPIENT], vec![Nonce::default()]),
+        &Message::Credit {
+            period: 3,
+            points: 1_000,
+        },
+    )
+    .unwrap();
+    let witness_set = lee::test_utils::witness_for(&tx_message, &[&RECIPIENT]);
+    let tx = PublicTransaction::new(tx_message, witness_set);
+    assert!(state.transition_from_public_transaction(&tx, 1, 0).is_err());
+    assert_eq!(public_points(&state, RECIPIENT.account_id()), None);
 }

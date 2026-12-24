@@ -7,6 +7,7 @@ use participation_core::Message;
 mod nullifier;
 mod participant;
 mod period;
+mod recipient;
 #[cfg(test)]
 mod test_support;
 
@@ -33,7 +34,21 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
             root,
             leaf_count,
             openings,
-        } => participant::prove_claim(input, period, root, leaf_count, &openings),
+            recipient,
+            recipient_key,
+            peer_id,
+        } => participant::prove_claim(
+            input,
+            participant::Claim {
+                period,
+                root,
+                leaf_count,
+                openings: &openings,
+                recipient,
+                recipient_key,
+                peer_id,
+            },
+        ),
         Message::Claim {
             period,
             root,
@@ -42,5 +57,6 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
         } => period::claim(input, period, root, leaf_count, nullifiers),
         Message::Spend { period } => nullifier::spend(input, period),
         Message::ConfirmPublished { period } => period::confirm_published(input, period),
+        Message::Credit { period, points } => recipient::credit(input, period, points),
     }
 }

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use borsh::{BorshDeserialize, BorshSerialize};
+use lee_core::{account::AccountId, signing_key::SigningKeyState};
 
 pub mod actors;
 pub mod merkle;
@@ -12,6 +13,7 @@ pub mod poseidon2;
 pub mod voucher;
 
 pub const MAX_CLAIM_VOUCHERS: usize = 16;
+pub const MAX_PEER_ID_LEN: usize = 64;
 /// The first period: the only one published without its predecessor.
 pub const FIRST_PERIOD: Period = 0;
 /// A period's LEZ blocks: about 2 weeks at 10 s blocks.
@@ -56,6 +58,10 @@ pub struct Opening {
     pub path: MerklePath,
 }
 
+/// A Bedrock node's libp2p peer id, as its operator declares it: never checked.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
+pub struct PeerId(pub Vec<u8>);
+
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum Message {
     /// Anyone → period, signed by the oracle key.
@@ -64,12 +70,16 @@ pub enum Message {
         published: Published,
         signature: Signature,
     },
-    /// Wallet → participant, as a private root call.
+    /// Wallet → participant, as a private root call. `recipient` must be the public account whose
+    /// initial key is `recipient_key`, and must sign.
     ProveClaim {
         period: Period,
         root: MerkleNode,
         leaf_count: MerkleIndex,
         openings: Vec<Opening>,
+        recipient: AccountId,
+        recipient_key: SigningKeyState,
+        peer_id: PeerId,
     },
     /// Participant → period, crossing to public.
     Claim {
@@ -83,6 +93,8 @@ pub enum Message {
     /// Period → its predecessor, on its first publication: refused unless the predecessor is
     /// published, so periods are published in order.
     ConfirmPublished { period: Period },
+    /// Participant → the recipient's actor, crossing to public, carrying the recipient's grant.
+    Credit { period: Period, points: Points },
 }
 
 /// What a publication puts on chain for a period, all of it signed by the oracle.
@@ -158,8 +170,16 @@ pub struct Spent {
     pub period: Period,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+/// The participant's private record: the node it claims for, and its points per period.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct ParticipationState {
+    pub peer_id: PeerId,
+    pub points: BTreeMap<Period, Points>,
+}
+
+/// The points credited to a public account per period, as its actor's state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct PublicPoints {
     pub points: BTreeMap<Period, Points>,
 }
 
@@ -192,6 +212,8 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
+    use lee_core::signing_key::KeyType;
+
     use super::*;
 
     fn layout(variant: u8, parts: &[&[u8]]) -> Vec<u8> {
@@ -207,6 +229,10 @@ mod tests {
         let path = MerklePath {
             index: 2,
             siblings: vec![[8; 32]],
+        };
+        let key = SigningKeyState {
+            key_type: KeyType::Schnorr,
+            key_commitment: [3; 32],
         };
         let cases = [
             (
@@ -241,6 +267,9 @@ mod tests {
                         secret: VoucherSecret([5; 32]),
                         path,
                     }],
+                    recipient: AccountId::new([2; 32]),
+                    recipient_key: key,
+                    peer_id: PeerId(vec![1, 2]),
                 },
                 layout(
                     1,
@@ -253,6 +282,11 @@ mod tests {
                         &2_u32.to_le_bytes(),
                         &1_u32.to_le_bytes(),
                         &[8; 32],
+                        &[2; 32],
+                        &[0],
+                        &[3; 32],
+                        &2_u32.to_le_bytes(),
+                        &[1, 2],
                     ],
                 ),
             ),
@@ -282,6 +316,13 @@ mod tests {
                 Message::ConfirmPublished { period: 3 },
                 layout(4, &[&3_u32.to_le_bytes()]),
             ),
+            (
+                Message::Credit {
+                    period: 3,
+                    points: 9,
+                },
+                layout(5, &[&3_u32.to_le_bytes(), &9_u32.to_le_bytes()]),
+            ),
         ];
         for (message, expected) in cases {
             assert_eq!(encode(&message), expected, "{message:?}");
@@ -307,6 +348,7 @@ mod tests {
     #[test]
     fn state_round_trips_and_empty_state_is_absent() {
         let state = ParticipationState {
+            peer_id: PeerId(vec![1, 2, 3]),
             points: BTreeMap::from([(1, 4), (3, 2)]),
         };
         assert_eq!(decode::<ParticipationState>(&encode(&state)), Some(state));

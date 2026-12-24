@@ -62,8 +62,9 @@ pastes into it.
 just devnet nodes        # heights and the last irreversible slot
 just devnet periods      # the periods the oracle has published
 just devnet vouchers 0   # each open period, and how many of its vouchers are node 0's
-just devnet claim 0      # claim them into node 0's private participant account
-just devnet points 0     # node 0's points, per period
+just devnet claim 0      # claim them for node 0's peer id, crediting its operator's public account
+just devnet points 0     # node 0's peer id and points, per period, from its private participant
+just devnet public-points 0  # the points credited to node 0's operator's public account
 ```
 
 A period's vouchers can be claimed once the oracle publishes it, as soon as its blocks are final,
@@ -72,7 +73,11 @@ promptly (or raise `PERIOD_BLOCKS`). The first `vouchers` or `claim` compiles th
 outlast that window. `claim` records what it claimed in the wallet's home, so running it again only
 claims what is new.
 
-Other recipes: `just devnet logs <service>`, `just devnet ps`, `just devnet participant <n>`, and
+A claim credits the operator's funded public account, which also pays its fee; the CLI's
+`new-recipient` makes a fresh one instead.
+
+Other recipes: `just devnet logs <service>`, `just devnet ps`, `just devnet participant <n>`,
+`just devnet peer-id <n>`, and
 `just devnet wallet <actor> <command>` for any LEZ wallet command (for instance
 `just devnet wallet deployer account list`).
 

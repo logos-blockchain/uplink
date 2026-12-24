@@ -6,7 +6,7 @@ use ed25519_dalek::SigningKey;
 use lee::AccountId;
 pub use lez_integration_tests::{TestContext, new_account, wait_for_inclusion};
 use participation_core::{
-    Height, MerkleIndex, Opening, Period, VoucherCm, VoucherSecret, merkle::MerkleTree,
+    Height, MerkleIndex, Opening, PeerId, Period, VoucherCm, VoucherSecret, merkle::MerkleTree,
     voucher::voucher_commitment,
 };
 use participation_oracle::{Publishing, lez_block, period_state, publish, published};
@@ -23,18 +23,31 @@ pub const TEST_WINDOW: Height = 100_000;
 /// A claim window, in LEZ blocks, that a test can wait out.
 pub const SHORT_WINDOW: Height = 2;
 
-/// A private participant account and who pays its claims.
-#[derive(Clone, Copy, Debug)]
+/// A private participant account, the public account its claims credit, its peer and who pays.
+#[derive(Clone, Debug)]
 pub struct Participant {
     pub account: AccountId,
+    pub recipient: AccountId,
+    pub peer_id: PeerId,
     pub fee_payer: Option<FeePayer>,
 }
 
 impl Participant {
     #[must_use]
-    pub const fn new(account: AccountId, fee_payer: Option<FeePayer>) -> Self {
-        Self { account, fee_payer }
+    pub fn new(account: AccountId, recipient: AccountId, fee_payer: Option<FeePayer>) -> Self {
+        Self {
+            account,
+            recipient,
+            peer_id: peer_id(),
+            fee_payer,
+        }
     }
+}
+
+/// The peer every test participant declares.
+#[must_use]
+pub fn peer_id() -> PeerId {
+    PeerId(vec![0x5a; 38])
 }
 
 /// Deploys the participation guest immutable; returns its program id.
@@ -147,7 +160,7 @@ pub async fn wait_for_deadline(
     Ok(())
 }
 
-/// Claims `openings` into `participant`, with the given record.
+/// Claims `openings` into `participant`, crediting its recipient, with the given record.
 pub async fn claim_into(
     ctx: &mut TestContext,
     program: AccountId,
@@ -161,6 +174,8 @@ pub async fn claim_into(
         wallet: ctx.wallet_mut(),
         program,
         participant: participant.account,
+        recipient: participant.recipient,
+        peer_id: participant.peer_id.clone(),
         fee_payer: participant.fee_payer,
         fee_params: FeeParams::default(),
     };

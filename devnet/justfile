@@ -109,20 +109,32 @@ vouchers n:
         --voucher-key-file "{{state}}/config/node-{{n}}/voucher_master_key" \
         --start-slot "$(cat "{{state}}/start_slot")"
 
-# Claim node N's vouchers in every open period, paying fees from its operator's public account.
+# Node N's libp2p peer id, as its node reports it.
+peer-id n:
+    curl -sf "http://127.0.0.1:$((18080 + {{n}}))/network/info" | sed -E 's/.*"peer_id":"([^"]+)".*/\1/'
+
+# Claim node N's vouchers in every open period, crediting and paying from its public account.
 claim n:
     LEE_WALLET_HOME_DIR="{{state}}/wallets/node-{{n}}" \
         {{participation}} --program "$(cat "{{state}}/program")" claim \
         --voucher-key-file "{{state}}/config/node-{{n}}/voucher_master_key" \
         --start-slot "$(cat "{{state}}/start_slot")" \
         --participant "$({{self}} participant {{n}})" \
+        --recipient "$(cat "{{state}}/wallets/node-{{n}}/account")" \
+        --peer-id "$({{self}} peer-id {{n}})" \
         --payer "$(cat "{{state}}/wallets/node-{{n}}/account")"
 
-# Node N's points, per period.
+# Node N's peer id and points, per period.
 points n:
     LEE_WALLET_HOME_DIR="{{state}}/wallets/node-{{n}}" \
         {{participation}} --program "$(cat "{{state}}/program")" points \
         --participant "$({{self}} participant {{n}})"
+
+# The points credited to node N's operator's public account, per period.
+public-points n:
+    LEE_WALLET_HOME_DIR="{{state}}/wallets/node-{{n}}" \
+        {{participation}} --program "$(cat "{{state}}/program")" public-points \
+        --account "$(cat "{{state}}/wallets/node-{{n}}/account")"
 
 # Run a LEZ wallet command as an actor: deployer, oracle or node-N.
 wallet actor *args:
